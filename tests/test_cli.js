@@ -31,6 +31,34 @@ function run(args, options = {}) {
   });
 }
 
+function runInteractiveInit(args, replies, { cwd, env }) {
+  const script = `
+    const { PassThrough } = require('node:stream');
+    const input = new PassThrough();
+    input.isTTY = true;
+    input.setRawMode = () => {};
+    Object.defineProperty(process, 'stdin', { value: input });
+    process.stdout.isTTY = true;
+    const replies = ${JSON.stringify(replies)};
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (chunk, ...args) => {
+      if (replies[0] && String(chunk).includes(replies[0][0])) {
+        const [, keys] = replies.shift();
+        setImmediate(() => input.write(keys));
+      }
+      return write(chunk, ...args);
+    };
+    require(${JSON.stringify(cli)}).main(${JSON.stringify(args)})
+      .then((status) => { process.exitCode = status; });
+  `;
+  return spawnSync(process.execPath, ['-e', script], {
+    cwd,
+    env: { ...process.env, NO_COLOR: '1', ...env },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+}
+
 test('prints help and version', () => {
   const help = run(['--help']);
   assert.equal(help.status, 0);
@@ -142,7 +170,7 @@ test('init can apply then hand off to a no-CLI Agent', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-init-handoff-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
   const result = run([
-    'init', '--project-root', directory, '--source-root', root,
+    'init', '--project', '--project-root', directory, '--source-root', root,
     '--agent', 'workbuddy', '--open', '--yes', '--no-check', '--tier', '1',
   ], { cwd: directory });
   assert.equal(result.status, 0, result.stderr);
@@ -180,7 +208,7 @@ test('keeps static prompt instructions before dynamic handoff data', () => {
 test('json mode warns instead of failing when --agent/--open is supplied', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
-  const result = run(['init', '--project-root', directory, '--source-root', root, '--json', '--yes', '--no-check', '--agent', 'gemini', '--open'], { cwd: directory });
+  const result = run(['init', '--project', '--project-root', directory, '--source-root', root, '--json', '--yes', '--no-check', '--agent', 'gemini', '--open'], { cwd: directory });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /仅忽略 --open/);
   assert.equal(fs.existsSync(path.join(directory, 'GEMINI.md')), true);
@@ -204,7 +232,7 @@ test('init only installs the selected native context and skill', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-agent-target-'));
     spawnSync('git', ['init', '-q'], { cwd: directory });
     const result = run([
-      'init', '--project-root', directory, '--source-root', root,
+      'init', '--project', '--project-root', directory, '--source-root', root,
       '--agent', agent, '--tier', '1', '--json', '--yes', '--no-check',
     ], { cwd: directory });
     assert.equal(result.status, 0, result.stderr);
@@ -217,7 +245,7 @@ test('init only installs the selected native context and skill', () => {
 test('check prints the gate outcome instead of a read-only plan', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
-  const applied = run(['init', '--project-root', directory, '--source-root', root, '--tier', '1', '--direct', '--yes', '--no-check'], { cwd: directory });
+  const applied = run(['init', '--project', '--project-root', directory, '--source-root', root, '--tier', '1', '--direct', '--yes', '--no-check'], { cwd: directory });
   assert.equal(applied.status, 0, applied.stderr);
   const checked = run(['check', '--project-root', directory, '--source-root', root], { cwd: directory });
   assert.equal(checked.status, 2);
@@ -338,20 +366,131 @@ test('arrow-key selector falls back to the default item without a TTY', async ()
   assert.equal(await cliModule.selectWithArrows('标题', items, 1, { input, output }), items[1]);
 });
 
+test('interactive init preselects Git repositories and shows installed versions', (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-picker-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const installed = path.join(workspace, 'existing repo');
+  const fresh = path.join(workspace, '新仓库');
+  fs.mkdirSync(path.join(installed, '.git'), { recursive: true });
+  fs.mkdirSync(path.dirname(path.join(installed, HEK.version)), { recursive: true });
+  fs.writeFileSync(path.join(installed, HEK.version), '0.6.0\n');
+  fs.mkdirSync(fresh);
+  fs.writeFileSync(path.join(fresh, '.git'), 'gitdir: ../worktree-metadata\n');
+  fs.mkdirSync(path.join(workspace, 'notes'));
+
+  const result = runInteractiveInit(['init', '--plan', '--direct', '--tier', '1'], [
+    ['选择接入方式', '\x1b[B\r'],
+    ['选择要初始化的 Git 仓库', ' \r'],
+  ], { cwd: workspace });
+  assert.equal(result.status, 0, result.error || result.stderr);
+  assert.match(result.stdout, /\[x\] existing repo +已安装 HEK 0\.6\.0/);
+  assert.match(result.stdout, /\[x\] 新仓库 +未安装/);
+  assert.match(result.stdout, /\[ \] existing repo/);
+  assert.match(result.stdout, /已选择 1 个仓库：新仓库/);
+  assert.doesNotMatch(result.stdout, /\[[ x]\] notes/);
+  assert.equal(fs.existsSync(path.join(fresh, HEK.version)), false);
+});
+
+test('interactive init defaults to local mode and hands off without changing repository files', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-local-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const workspace = path.join(directory, 'workspace');
+  const repo = path.join(workspace, 'team project');
+  const other = path.join(workspace, 'another project');
+  const localData = path.join(directory, 'local data');
+  const env = { LOCALAPPDATA: localData, XDG_DATA_HOME: localData };
+  for (const project of [repo, other]) fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  const sharedEntry = path.join(repo, 'AGENTS.md');
+  const sharedVersion = path.join(repo, HEK.version);
+  fs.mkdirSync(path.dirname(sharedVersion), { recursive: true });
+  fs.writeFileSync(sharedEntry, 'Shared rules\r\n');
+  fs.writeFileSync(sharedVersion, '0.6.0\n');
+  const result = runInteractiveInit(['init', '--agent', 'workbuddy'], [
+    ['选择接入方式', '\r'],
+    ['选择要初始化的 Git 仓库', '\r'],
+    ['按 y 保存以上本地配置', 'y\r'],
+  ], { cwd: workspace, env });
+  assert.equal(result.status, 0, result.error || result.stderr);
+  assert.match(result.stdout, /✓ 接入方式: 本地模式/);
+  assert.match(result.stdout, /已选择 2 个仓库/);
+  assert.match(result.stdout, /读取此仓库的本机个人指令文件/);
+  assert.doesNotMatch(result.stdout, /选择安装范围/);
+  assert.equal(fs.readFileSync(sharedEntry, 'utf8'), 'Shared rules\r\n');
+  assert.equal(fs.readFileSync(sharedVersion, 'utf8'), '0.6.0\n');
+  assert.deepEqual(fs.readdirSync(repo).sort(), ['.git', '.hek', 'AGENTS.md']);
+  assert.deepEqual(fs.readdirSync(path.dirname(sharedVersion)), ['VERSION']);
+  assert.deepEqual(fs.readdirSync(other), ['.git']);
+
+  const plan = run(['init', '--all', '--plan', '--json'], { cwd: workspace, env });
+  assert.equal(plan.status, 0, plan.stderr);
+  const [otherPlan, repoPlan] = JSON.parse(plan.stdout).projects.map((project) => project.plan);
+  const { entry, installed_version: version } = repoPlan;
+  assert.equal(version, fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim());
+  assert.ok(path.isAbsolute(entry));
+  assert.match(entry, /local data/);
+  assert.notEqual(otherPlan.entry, entry);
+  fs.writeFileSync(entry, 'Personal rules\n');
+  const reapplied = run(['init', '--project-root', repo, '--json', '--yes'], { cwd: workspace, env });
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  assert.equal(JSON.parse(reapplied.stdout).entry_action, 'preserved');
+  assert.equal(fs.readFileSync(entry, 'utf8'), 'Personal rules\n');
+
+  const unsafeData = path.join(repo, 'user-data');
+  const refused = run(['init', '--project-root', repo, '--json', '--yes'], {
+    cwd: workspace,
+    env: { LOCALAPPDATA: unsafeData, XDG_DATA_HOME: unsafeData },
+  });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /位于仓库目录之外/);
+  assert.equal(fs.existsSync(unsafeData), false);
+});
+
+test('init --all refreshes selected Kit resources and continues after a blocked repository', (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-batch-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const blocked = path.join(workspace, 'a-newer');
+  const existing = path.join(workspace, 'b-existing');
+  const fresh = path.join(workspace, 'c-fresh');
+  for (const project of [blocked, existing, fresh]) {
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  }
+  fs.mkdirSync(path.dirname(path.join(blocked, HEK.version)), { recursive: true });
+  fs.writeFileSync(path.join(blocked, HEK.version), '999.0.0\n');
+  const args = ['init', '--project', '--tier', '1', '--agent', 'workbuddy', '--json', '--yes', '--no-check'];
+  const initial = run([...args, '--project-root', existing], { cwd: workspace });
+  assert.equal(initial.status, 0, initial.stdout + initial.stderr);
+  const coreFile = 'harness-engineering.md';
+  fs.writeFileSync(path.join(existing, HEK.core, coreFile), 'out-of-date core\n');
+  fs.writeFileSync(path.join(existing, HEK.policy), 'existing project policy\n');
+
+  const result = run([...args, '--all'], { cwd: workspace });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  const { projects } = JSON.parse(result.stdout);
+  assert.deepEqual(projects.map((project) => path.basename(project.project_root)), ['a-newer', 'b-existing', 'c-fresh']);
+  assert.deepEqual(projects.map((project) => project.exit_code), [2, 0, 0]);
+  assert.match(projects[0].receipt.errors[0], /downgrade/);
+  assert.equal(fs.readFileSync(path.join(blocked, HEK.version), 'utf8'), '999.0.0\n');
+  assert.equal(fs.readFileSync(path.join(existing, HEK.core, coreFile), 'utf8'),
+    fs.readFileSync(path.join(root, 'core', coreFile), 'utf8'));
+  assert.equal(fs.readFileSync(path.join(existing, HEK.policy), 'utf8'), 'existing project policy\n');
+  assert.ok(fs.existsSync(path.join(fresh, HEK.receipt)));
+  assert.equal(fs.existsSync(path.join(workspace, HEK.version)), false);
+});
+
 test('init --json without --yes prints the plan and exits 2', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
-  const result = run(['init', '--project-root', directory, '--source-root', root, '--json'], { cwd: directory });
+  const result = run(['init', '--project', '--project-root', directory, '--source-root', root, '--json'], { cwd: directory });
   assert.equal(result.status, 2);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.read_only, true);
-  assert.match(result.stderr, /init --yes/);
+  assert.match(result.stderr, /init --project --yes/);
   assert.equal(fs.existsSync(path.join(directory, '.hek')), false);
 });
 
 test('init --json --yes applies and prints one JSON receipt', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
-  const result = run(['init', '--project-root', directory, '--source-root', root, '--json', '--yes', '--no-check'], { cwd: directory });
+  const result = run(['init', '--project', '--project-root', directory, '--source-root', root, '--json', '--yes', '--no-check'], { cwd: directory });
   assert.equal(result.status, 0, result.stderr);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.read_only, false);
@@ -363,7 +502,7 @@ test('init --json --yes applies and prints one JSON receipt', () => {
 test('init --json --yes runs the post-init check and fails closed on placeholders', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
-  const result = run(['init', '--project-root', directory, '--source-root', root, '--json', '--yes'], { cwd: directory });
+  const result = run(['init', '--project', '--project-root', directory, '--source-root', root, '--json', '--yes'], { cwd: directory });
   assert.equal(result.status, 2);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.check.status, 'failed');
@@ -382,9 +521,9 @@ test('plan delegates to the packaged Python core', () => {
 
 test('non-interactive init explains how to confirm', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
-  const initialized = run(['init', '--project-root', directory, '--source-root', root], { cwd: directory });
+  const initialized = run(['init', '--project', '--project-root', directory, '--source-root', root], { cwd: directory });
   assert.equal(initialized.status, 2);
-  assert.match(initialized.stderr, /init --yes/);
+  assert.match(initialized.stderr, /init --project --yes/);
 });
 
 test('reports an unavailable configured Python executable', () => {
@@ -406,7 +545,7 @@ test('uninstall --json without --yes prints the plan and keeps files', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-uninstall-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
   const installed = run([
-    'init', '--project-root', directory, '--source-root', root,
+    'init', '--project', '--project-root', directory, '--source-root', root,
     '--tier', '1', '--agent', 'codex', '--json', '--yes', '--no-check',
   ], { cwd: directory });
   assert.equal(installed.status, 0, installed.stderr);
@@ -426,7 +565,7 @@ test('uninstall --json --yes removes installed assets and prints a receipt', () 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-uninstall-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
   const installed = run([
-    'init', '--project-root', directory, '--source-root', root,
+    'init', '--project', '--project-root', directory, '--source-root', root,
     '--tier', '1', '--agent', 'codex', '--json', '--yes', '--no-check',
   ], { cwd: directory });
   assert.equal(installed.status, 0, installed.stderr);
@@ -446,7 +585,7 @@ test('uninstall --keep-project-facts preserves project configuration', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-uninstall-'));
   spawnSync('git', ['init', '-q'], { cwd: directory });
   const installed = run([
-    'init', '--project-root', directory, '--source-root', root,
+    'init', '--project', '--project-root', directory, '--source-root', root,
     '--tier', '1', '--agent', 'codex', '--json', '--yes', '--no-check',
   ], { cwd: directory });
   assert.equal(installed.status, 0, installed.stderr);
@@ -506,7 +645,7 @@ function installHarnessProject(prefix) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   spawnSync('git', ['init', '-q'], { cwd: directory });
   const installed = run([
-    'init', '--project-root', directory, '--source-root', root,
+    'init', '--project', '--project-root', directory, '--source-root', root,
     '--tier', '1', '--agent', 'codex', '--json', '--yes', '--no-check',
   ], { cwd: directory });
   assert.equal(installed.status, 0, installed.stderr);

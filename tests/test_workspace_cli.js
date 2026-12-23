@@ -141,7 +141,7 @@ test('workspace exec runs inside the unit root with HEK_* injected', () => {
 });
 
 test('init --unit-id forwards the flag to the Python entry point', () => {
-  const planned = run(['init', '--plan', '--json', '--unit-id', 'backend-api', '--project-root', root]);
+  const planned = run(['init', '--project', '--plan', '--json', '--unit-id', 'backend-api', '--project-root', root]);
   assert.equal(planned.status, 0, planned.stderr);
   const plan = JSON.parse(planned.stdout);
   assert.ok(plan.actions.some((action) => action.target === '.hek/project/identity.yaml'));

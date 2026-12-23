@@ -20,7 +20,7 @@ English documentation: [README.md](README.md)
 | `.hek/context/` | 项目 | 永不覆盖 |
 | `.hek/state/` | 生成物 | 回执、经验记忆与运行输出 |
 
-`openspec/` 保持在仓库根：OpenSpec 从工作目录向上解析自己的根，且它生成的 Skill 写死了根相对路径。`hek init` 会把 0.6 之前的安装迁移到该形态——只在被取代的 `docs/methodology/` 树内搬移与删除，目标已存在时保留，计划之后被改动的文件也保留，并把每一项人工事项列出，详见[版本化与升级](docs/versioning.md)。
+`openspec/` 保持在仓库根：OpenSpec 从工作目录向上解析自己的根，且它生成的 Skill 写死了根相对路径。`hek init` 的项目模式会把 0.6 之前的安装迁移到该形态——只在被取代的 `docs/methodology/` 树内搬移与删除，目标已存在时保留，计划之后被改动的文件也保留，并把每一项人工事项列出，详见[版本化与升级](docs/versioning.md)。
 
 ## 架构
 
@@ -80,7 +80,12 @@ npx --yes --package github:8425334/harness-engineering-kit hek init
 npx --yes --package /path/to/harness-engineering-kit hek init
 ```
 
-执行后先用方向键选择安装范围（完整接入/轻量接入）与已安装的 AI Agent，确认计划，程序会自动打开对应的 Agent 面板并带上初始化提示词。`npx hek init` 仅适用于已发布 npm 包或项目已安装该依赖，本项目不依赖这种方式。
+运行 `hek init` 后，用方向键选择接入方式，再选择 Agent。
+
+- **本地模式（默认）**把个人 `AGENTS.md` 保存在系统用户数据目录，按 Git 工作目录区分。确认后打开 Agent 并传入个人指令路径，仓库原有的指令照常生效，再次接入会保留个人文件。这个模式只在仓库外设置个人指令，复用随 Kit 提供的方法论资源。
+- **项目模式**在仓库中安装或升级 HEK 控制面。选择这个模式后，再选完整接入或轻量接入。已有 `AGENTS.md` 会保留，现有 Kit 资源按项目安装规则更新。
+
+`npx hek init` 仅适用于已发布 npm 包或项目已安装该依赖，本项目不依赖这种方式。
 
 如果希望在任意 target 项目目录直接输入 `hek init`，先从 GitHub 安装一次全局命令（不会访问 npm 包仓库，也不需要发布 npm 包）：
 
@@ -92,14 +97,18 @@ hek init
 
 `npx` 方式不会持久安装命令；若不想全局安装，每次使用完整的 `npx --package ... hek init` 命令即可。
 
+在多个 Git 仓库的共同上级目录运行 `hek init`，会列出直接子仓库及已安装版本，并默认全选。用方向键移动、空格切换勾选、A 全选或清空，按 Enter 后继续。选择 Codex 等 CLI Agent 时，每个仓库会依次打开自己的会话。
+
+自动化可以用 `hek init --all --yes` 为全部直接子仓库保存本地配置。需要写入仓库时，用 `hek init --project --all --yes`。搭配 `--json` 可获取每个仓库的计划或回执以及退出码。
+
 支持 `Claude Code`、`Codex`、`OpenCode`、`Cursor` 和 `Gemini CLI`；`WorkBuddy`、`Trae Work` 通过手动 handoff 接入，因为它们没有稳定的公开 CLI 契约。也可以显式指定 Agent 或用于 CI：
 
 ```bash
-npx --yes --package github:8425334/harness-engineering-kit hek init --agent codex --open --yes
-npx --yes --package github:8425334/harness-engineering-kit hek init --agent opencode --open --yes
-npx --yes --package github:8425334/harness-engineering-kit hek init --direct --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --agent codex --open --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --agent opencode --open --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --direct --yes
 npx --yes --package github:8425334/harness-engineering-kit hek agents                 # 查看支持的 Agent 和安装状态
-npx --yes --package github:8425334/harness-engineering-kit hek init --plan --json     # 只读输出机器可读计划
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --plan --json     # 只读输出机器可读计划
 npx --yes --package github:8425334/harness-engineering-kit hek handoff --agent workbuddy
 npx --yes --package github:8425334/harness-engineering-kit hek handoff --agent trae-work --json
 npx --yes --package github:8425334/harness-engineering-kit hek uninstall --plan --json
@@ -114,7 +123,7 @@ npx --yes --package github:8425334/harness-engineering-kit hek repair --yes
 多个相互独立的工程可以协同，不引入中心仓。每个 unit 在自身仓内提交 `.hek/project/identity.yaml`，组级视图按需实时投影：
 
 ```bash
-npx --yes --package github:8425334/harness-engineering-kit hek init --unit-id backend-api --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --unit-id backend-api --yes
 npx --yes --package github:8425334/harness-engineering-kit hek workspace discover --root .. --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace verify --root .. --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace context src/api/order.ts --json
@@ -129,13 +138,13 @@ npx --yes --package github:8425334/harness-engineering-kit hek workspace status 
 
 `guard --stdin` 是同一门禁的宿主 hook 入口：从 stdin 读取工具调用负载（例如 `{"tool_input":{"file_path":"src/app.ts"}}`），当目标嵌套在别的 unit 内或属于其他 unit 时以退出码 2 拒绝调用；无法识别的负载记为信息项而不是违规，避免陌生的 hook 运行时阻断所有写入。
 
-无 CLI 的桌面 Agent 先执行 `hek init --direct --yes` 导入项目控制面，再执行 `hek handoff --agent workbuddy` 或 `hek handoff --agent trae-work`。然后在对应 Agent 中打开项目，复制命令生成的提示词，让 Agent 读取项目内的 `AGENTS.md`/`CLAUDE.md` 和 `.hek/project/agent-policy.yaml`。`handoff` 不会猜测或启动未知桌面应用，也不会写入项目文件。
+无 CLI 的桌面 Agent 先执行 `hek init --project --direct --yes` 导入项目控制面，再执行 `hek handoff --agent workbuddy` 或 `hek handoff --agent trae-work`。然后在对应 Agent 中打开项目，复制命令生成的提示词，让 Agent 读取项目内的 `AGENTS.md`/`CLAUDE.md` 和 `.hek/project/agent-policy.yaml`。`handoff` 不会猜测或启动未知桌面应用，也不会写入项目文件。
 
-交互式 `init` 会先询问安装范围（未指定 `--tier` 时用方向键选择完整/轻量接入），再启动所选 Agent，由 Agent 完成接入。所选 Agent 只会得到自己的原生根入口（Claude Code 为 `CLAUDE.md`，Gemini CLI 为 `GEMINI.md`，Codex/OpenCode 及兼容 Agent 为 `AGENTS.md`）和对应的项目 Skill，不会同时初始化另一套入口。在 Agent 菜单中选择跳过项即可走兼容性确定性流程，未检测到已安装 Agent 时自动回退。非交互环境不会意外拉起外部程序，使用 `--open` 可显式开启（需配合 `--agent`/`HEK_AGENT`）。`--json` 切换为机器可读输出：从不启动 Agent、也从不交互确认——不带 `--yes` 时打印只读计划并以退出码 2 结束；带 `--yes` 时执行安装、检查并输出单一 JSON 回执（apply 失败回滚时也输出含 `errors` 的回执）。`HEK_AGENT` 可作为 `--agent` 的环境变量替代，`--prompt` 可覆盖传给终端 Agent 的首条提示词（提示词以单行传递，避免 Windows `cmd.exe` 截断）。默认提示词直接按用户语言理解和作答，不做“中文→英文→中文”转译；固定规则放在稳定前缀，项目路径、Tier、Agent 和授权状态集中在末尾，便于上下文缓存复用。
+确定目标仓库后，项目模式 会询问安装范围（未指定 `--tier` 时用方向键选择完整/轻量接入），再启动所选 Agent，由 Agent 完成接入。所选 Agent 只会得到自己的原生根入口（Claude Code 为 `CLAUDE.md`，Gemini CLI 为 `GEMINI.md`，Codex/OpenCode 及兼容 Agent 为 `AGENTS.md`）和对应的项目 Skill，不会同时初始化另一套入口。在 Agent 菜单中选择跳过项即可走兼容性确定性流程，未检测到已安装 Agent 时自动回退。非交互环境不会意外拉起外部程序，使用 `--open` 可显式开启（需配合 `--agent`/`HEK_AGENT`）。`--json` 切换为机器可读输出：从不启动 Agent、也从不交互确认——不带 `--yes` 时打印只读计划并以退出码 2 结束；带 `--yes` 时执行安装、检查并输出单一 JSON 回执（apply 失败回滚时也输出含 `errors` 的回执）。`HEK_AGENT` 可作为 `--agent` 的环境变量替代，`--prompt` 可覆盖传给终端 Agent 的首条提示词（提示词以单行传递，避免 Windows `cmd.exe` 截断）。默认提示词直接按用户语言理解和作答，不做“中文→英文→中文”转译；固定规则放在稳定前缀，项目路径、Tier、Agent 和授权状态集中在末尾，便于上下文缓存复用。
 
-全新项目的占位符必须依据真实仓库事实填写后才能通过接入检查，因此无人值守的 `init --direct --yes` 在全新项目上会先安装脚手架再以退出码 2 结束（fail-closed）；已配置项目的升级则会直接通过。仅需安装脚手架的自动化场景使用 `--no-check`，或在确定性安装后打开 Agent（`--agent <id> --open --yes`）完成"填写-检查"闭环。
+全新项目的占位符必须依据真实仓库事实填写后才能通过接入检查，因此无人值守的 `init --project --direct --yes` 在全新项目上会先安装脚手架再以退出码 2 结束（fail-closed）；已配置项目的升级则会直接通过。仅需安装脚手架的自动化场景使用 `--no-check`，或在确定性安装后打开 Agent（`--project --agent <id> --open --yes`）完成"填写-检查"闭环。
 
-`hek init` 采用 Agent 驱动：先选择安装范围与已安装的 Agent，在解析出的项目根目录打开该 Agent 的 CLI，并传入 Kit 路径、接入契约和所选 Agent 目标。由 Agent 读取项目事实、生成只读计划、请求确认、填写项目专属配置、执行 canonical 脚本并运行确定性检查；所选 Agent 只初始化对应的原生上下文入口与项目 Skill。Tier 1（轻量接入）安装核心控制面和生命周期门禁所需的最小 Fitness 执行器及 SDD 同步规则；默认 Tier 2（完整接入）额外安装完整 Fitness 规则和经验记忆。每次接入都会写入 `.hek/state/onboarding.json`，记录版本、文件摘要、创建/更新/保留的文件和校验结果。只有明确需要无 Agent 的兼容性确定性安装时才使用 `--direct`；它会忽略 `--agent` 和 `HEK_AGENT` 并安装全部兼容入口。
+项目模式采用 Agent 驱动：先选择安装范围与已安装的 Agent，在解析出的项目根目录打开该 Agent 的 CLI，并传入 Kit 路径、接入契约和所选 Agent 目标。由 Agent 读取项目事实、生成只读计划、请求确认、填写项目专属配置、执行 canonical 脚本并运行确定性检查；所选 Agent 只初始化对应的原生上下文入口与项目 Skill。Tier 1（轻量接入）安装核心控制面和生命周期门禁所需的最小 Fitness 执行器及 SDD 同步规则；默认 Tier 2（完整接入）额外安装完整 Fitness 规则和经验记忆。每次接入都会写入 `.hek/state/onboarding.json`，记录版本、文件摘要、创建/更新/保留的文件和校验结果。只有明确需要无 Agent 的兼容性确定性安装时才使用 `--direct`；它会忽略 `--agent` 和 `HEK_AGENT` 并安装全部兼容入口。
 
 版本化升级会比较项目已安装版本与 Kit 版本：低版本到高版本同步全部规范资源，高版本降级直接阻断，并报告该目标版本声明的特殊迁移事项。同版本不等于同内容：每份 Kit 都有基于随包资产的 `source_fingerprint`，每次安装把它记入 `.hek/state/kit-identity.json`，计划、`hek check` 与 `hek doctor` 用 `identity_relation`（`match` / `drift` / `unknown`）并列出具体漂移文件，而不是默认同版本就已同步。详见 [版本化管理](docs/versioning.md)。
 

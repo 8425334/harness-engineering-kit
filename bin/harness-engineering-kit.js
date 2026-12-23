@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const { spawnSync } = require('node:child_process');
+const { applyLocalInit, localAgentPrompt, planLocalInit, readLocalVersion } = require('./local-init');
 
 const packageRoot = path.resolve(__dirname, '..');
 const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
@@ -46,6 +47,11 @@ const TIER_CHOICES = [
   { value: '1', label: '轻量接入（Tier 1）', hint: '仅核心控制面' },
 ];
 
+const INIT_MODE_CHOICES = [
+  { value: 'local', label: '本地模式（默认）', hint: '个人配置保存在仓库外' },
+  { value: 'project', label: '项目模式', hint: '在仓库内安装或更新 HEK 控制面' },
+];
+
 const KEY_HINT = '（↑/↓ 移动，Enter 确认，Ctrl+C 取消）';
 const VALUE_OPTIONS = new Set([
   '--agent', '--prompt', '--project-root', '--source-root', '--tier',
@@ -81,6 +87,8 @@ Workspace federation:
 
 Options:
   --project-root <path>  Target project (default: current Git root/current directory)
+  --project             With init, choose project mode instead of the default local mode
+  --all                 With init, select all Git repositories directly under the workspace directory
   --source-root <path>   Kit source (default: installed package)
   --tier <1|2>           Install scope: 1 = lightweight, 2 = full (default: 2)
   --unit-id <id>         Draft .hek/project/identity.yaml for this workspace unit
@@ -99,16 +107,16 @@ Options:
                          policy, profile, and OpenSpec config
   --json                 Machine-readable output: never opens an agent and never prompts;
                          without --yes init prints the plan and exits 2; with --yes it
-                         applies, checks, and prints one JSON receipt
+                         applies, checks, and prints a JSON receipt per target
   -h, --help             Show this help
   -v, --version          Show the version
 
 The init command never deletes legacy files or overwrites existing project facts.
-Interactive init asks for the install scope first (full or lightweight, chosen with
-the arrow keys when --tier is not given), then opens the selected Agent; pick the
-skip entry for the compatibility deterministic flow, and it falls back automatically
-when no agent is installed. A selected Agent receives only its native context entry
-and matching Skill. Set HARNESS_PYTHON to select a Python executable explicitly.
+Interactive init offers a repository checklist in multi-repository workspaces
+and asks which mode to use. Local mode saves personal instructions outside the
+checkout and passes them to the selected Agent. Project mode installs the
+repository control plane and offers a choice of installation tier.
+Set HARNESS_PYTHON to select a Python executable explicitly.
 
 The uninstall command is a read-only plan until confirmed: it removes only the
 Harness assets recorded by the onboarding receipt, keeps files that were
@@ -168,6 +176,7 @@ function parseArgs(argv) {
     else if (token === '--yes') result.options.yes = true;
     else if (token === '--apply') result.options.apply = true;
     else if (token === '--plan') result.options.plan = true;
+    else if (token === '--project') result.options.project = true;
     else if (token === '--no-check') result.options.noCheck = true;
     else if (token === '--open') result.options.open = true;
     else if (token === '--no-open') result.options.noOpen = true;
@@ -237,11 +246,12 @@ function agentWillOpen(options) {
   return Boolean(options.open) || (process.stdin.isTTY && process.stdout.isTTY);
 }
 
-function selectWithArrows(title, items, defaultIndex = 0, io = {}) {
-  const input = io.input || process.stdin;
-  const output = io.output || process.stdout;
+function selectWithArrows(title, items, defaultIndex = 0, options = {}) {
+  const input = options.input || process.stdin;
+  const output = options.output || process.stdout;
+  const multiple = options.multiple;
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== 'function') {
-    return Promise.resolve(items[defaultIndex]);
+    return Promise.resolve(multiple ? items : items[defaultIndex]);
   }
   const colored = !process.env.NO_COLOR;
   const accent = (text) => (colored ? `\x1b[36m${text}\x1b[0m` : text);
@@ -249,23 +259,27 @@ function selectWithArrows(title, items, defaultIndex = 0, io = {}) {
   const wasRaw = Boolean(input.isRaw);
   return new Promise((resolve) => {
     let index = Math.min(Math.max(defaultIndex, 0), items.length - 1);
+    let first = 0;
+    const rows = Math.min(items.length, Math.max(1, (output.rows || 24) - 2));
+    const checked = multiple ? new Set(items) : null;
     const paint = () => {
-      items.forEach((item, i) => {
-        const selected = i === index;
+      items.slice(first, first + rows).forEach((item, i) => {
+        const selected = first + i === index;
         const pointer = selected ? `${accent('❯')} ` : '  ';
+        const checkbox = multiple ? (checked.has(item) ? '[x] ' : '[ ] ') : '';
         const label = selected ? accent(item.label) : item.label;
         const hint = item.hint ? `  ${dim(item.hint)}` : '';
-        output.write(`${pointer}${label}${hint}\n`);
+        output.write(`${pointer}${checkbox}${label}${hint}\n`);
       });
     };
     const repaint = () => {
-      output.write(`\x1b[${items.length}A\x1b[J`);
+      output.write(`\x1b[${rows}A\x1b[J`);
       paint();
     };
     const release = () => {
       input.setRawMode(wasRaw);
       input.removeListener('keypress', onKeypress);
-      output.write(`\x1b[${items.length}A\x1b[J\x1b[?25h`);
+      output.write(`\x1b[${rows}A\x1b[J\x1b[?25h`);
     };
     const onKeypress = (_, key) => {
       if (!key) return;
@@ -276,16 +290,26 @@ function selectWithArrows(title, items, defaultIndex = 0, io = {}) {
       }
       if (key.name === 'up' && index > 0) index -= 1;
       else if (key.name === 'down' && index < items.length - 1) index += 1;
-      else if (key.name === 'enter' || key.name === 'return') {
+      else if (multiple && key.name === 'space') {
+        const item = items[index];
+        if (checked.has(item)) checked.delete(item);
+        else checked.add(item);
+      } else if (multiple && key.name === 'a' && !key.ctrl && !key.meta) {
+        if (checked.size === items.length) checked.clear();
+        else items.forEach((item) => checked.add(item));
+      } else if (key.name === 'enter' || key.name === 'return') {
         release();
-        return resolve(items[index]);
+        return resolve(multiple ? items.filter((item) => checked.has(item)) : items[index]);
       } else return;
+      first = Math.min(first, index);
+      first = Math.max(first, index - rows + 1);
       repaint();
     };
     readline.emitKeypressEvents(input);
     input.setRawMode(true);
     input.on('keypress', onKeypress);
-    output.write(`\x1b[?25l${title}${dim(KEY_HINT)}\n`);
+    const hint = multiple ? '（↑/↓ 移动，空格切换，A 全选/清空，Enter 确认，Ctrl+C 取消）' : KEY_HINT;
+    output.write(`\x1b[?25l${title}${dim(hint)}\n`);
     paint();
   });
 }
@@ -323,9 +347,11 @@ async function selectAgent(options) {
     console.log('未检测到已安装的 AI Agent，进入确定性安装流程（安装后可重新运行 hek init）。');
     return null;
   }
-  const choice = await selectWithArrows('选择要打开的 AI Agent', agentMenuItems(agents));
+  const items = agentMenuItems(agents);
+  if (options.local) items[items.length - 1] = { value: null, label: '只保存本地配置' };
+  const choice = await selectWithArrows('选择要打开的 AI Agent', items);
   if (!choice.value) {
-    console.log('✓ 已跳过 Agent，使用确定性安装。');
+    console.log(options.local ? '✓ 只保存本地配置。' : '✓ 已跳过 Agent，使用确定性安装。');
     return null;
   }
   console.log(`✓ 已选择 Agent: ${choice.value.label}`);
@@ -348,15 +374,15 @@ function agentArguments(agent, projectRoot, prompt) {
   return [prompt];
 }
 
-function openAgent(agent, projectRoot, prompt) {
+function openAgent(agent, projectRoot, prompt, local = false) {
   if (!agent) return 0;
   let text = prompt || DEFAULT_AGENT_PROMPT;
-  if (agent.kind === 'manual') {
-    console.log(`\n${agent.label} 不提供可调用 CLI，已生成手动交接内容。`);
+  if (agent.kind === 'manual' || (local && agent.kind === 'desktop')) {
+    console.log(`\n${agent.label} 手动交接`);
     console.log(`请在 ${agent.label} 中打开项目：${projectRoot}`);
     console.log('复制下面的提示词发送给 Agent：');
     console.log(text);
-    console.log('Agent 必须先执行只读 plan，得到确认后再 apply 和 check。\n');
+    if (!local) console.log('Agent 必须先执行只读 plan，得到确认后再 apply 和 check。\n');
     return 0;
   }
   if (process.platform === 'win32') {
@@ -376,7 +402,7 @@ function openAgent(agent, projectRoot, prompt) {
     console.error(`无法打开 ${agent.label}: ${child.error.message}`);
     return 2;
   }
-  return typeof child.status === 'number' ? child.status : 2;
+  return child.status ?? (child.signal === 'SIGINT' ? 130 : 2);
 }
 
 function findPython() {
@@ -557,6 +583,7 @@ function invoke(modes, options, capture = false) {
     cwd: process.cwd(),
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    env: capture ? { ...process.env, PYTHONIOENCODING: 'utf-8' } : process.env,
   });
   if (completed.error) throw completed.error;
   return completed;
@@ -661,14 +688,163 @@ function printPlaceholderHint(output) {
 
 function printIdentityHint(output) {
   if (/kit content drift|kit identity missing/.test(output || '')) {
-    console.error('Kit 内容与安装记录不一致：版本号相同不代表内容一致。请用目标 Kit 重新运行 `hek init --apply`，让安装与记录重新对齐。');
+    console.error('Kit 内容与安装记录不一致：版本号相同不代表内容一致。请用目标 Kit 重新运行 `hek init --project --apply`，让安装与记录重新对齐。');
   }
+}
+
+async function selectInitProjects(options, interactive) {
+  if (options.projectRoot) {
+    if (options.all) throw new Error('init --all 与 --project-root 不能同时使用。');
+    return { projectRoot: path.resolve(options.projectRoot), projects: null };
+  }
+  if (!options.all && options.project && (!interactive || options.json)) return { projects: null };
+  const listed = invoke('list-init-projects', {}, true);
+  if (listed.status !== 0) throw new Error(listed.stderr.trim() || '无法读取工作区仓库。');
+  const { project_root: projectRoot, projects } = JSON.parse(listed.stdout);
+  if (options.all) {
+    if (!projects.length) throw new Error('请在包含 Git 仓库的工作区目录中运行 hek init --all。');
+    return { projects };
+  }
+  if (projects.length < 2) return { projectRoot: projects[0]?.path || projectRoot, projects: null };
+  if (!interactive || options.json) throw new Error('检测到多个 Git 仓库，请在终端中选择，或为批量任务指定 --all。');
+  const items = projects.map((project) => {
+    const installed = project.installed ? `已安装 HEK ${project.version || '（版本未知）'}` : '未安装';
+    const localVersion = options.project ? null : readLocalVersion(project.path);
+    return {
+      value: project,
+      label: path.basename(project.path),
+      hint: localVersion ? `本地 HEK ${localVersion} · 项目${installed}` : installed,
+    };
+  });
+  const selected = await selectWithArrows('选择要初始化的 Git 仓库（默认全选）', items, 0, { multiple: true });
+  if (selected.length) console.log(`✓ 已选择 ${selected.length} 个仓库：${selected.map((item) => item.label).join('、')}`);
+  return { projects: selected.map((item) => item.value) };
+}
+
+function prepareInit(options) {
+  const planned = invoke('plan', { ...options, json: true, forwardAgent: true }, true);
+  const status = planned.status ?? 2;
+  const plan = parsePlan(planned.stdout);
+  if (status !== 0) {
+    if (!options.json) process.stdout.write(planned.stdout || '');
+    process.stderr.write(planned.stderr || '');
+  } else if (!options.json) {
+    summarizePlan(planned.stdout);
+  }
+  return {
+    options,
+    planned,
+    plan,
+    projectRoot: plan?.project_root || path.resolve(options.projectRoot || '.'),
+    status,
+  };
+}
+
+function reportInitBatch(runs, { json }) {
+  if (json) {
+    const projects = runs.map((run) => ({
+      project_root: run.projectRoot,
+      exit_code: run.status,
+      ...(run.receipt ? { receipt: run.receipt } : { plan: run.plan }),
+      ...(run.error ? { error: run.error } : {}),
+    }));
+    console.log(JSON.stringify({ projects }, null, 2));
+  } else {
+    console.log('\n批量初始化结果');
+    for (const run of runs) {
+      const result = run.outcome || (run.status === 0 ? '计划已生成' : '计划失败');
+      console.log(`  ${run.projectRoot}  ${result}`);
+    }
+  }
+  if (runs.some((run) => run.status === 130)) return 130;
+  return runs.find((run) => run.status !== 0)?.status || 0;
+}
+
+async function runLocalInit(options, interactive, projects, projectRoot) {
+  if (options.unitId || options.tier) throw new Error('安装范围和单元 ID 适用于项目模式。');
+  const chooseAgent = !options.direct && !options.json && !options.plan && !options.noOpen && (interactive || options.open);
+  const agent = chooseAgent ? await selectAgent({ ...options, local: true })
+    : (options.direct ? null : findAgent(options.agent || process.env.HEK_AGENT));
+  const sourceRoot = path.resolve(options.sourceRoot || packageRoot);
+  const targets = projects ? projects.map((project) => project.path) : [projectRoot];
+  const runs = targets.map((target) => {
+    try {
+      return { projectRoot: target, status: 0, plan: planLocalInit(target, sourceRoot, agent) };
+    } catch (error) {
+      return { projectRoot: target, status: 2, error: error.message };
+    }
+  });
+  const printResult = () => {
+    if (projects) return reportInitBatch(runs, options);
+    const [run] = runs;
+    if (options.json) console.log(JSON.stringify(run.receipt || run.plan || { errors: [run.error] }, null, 2));
+    return run.status;
+  };
+  const ready = runs.filter((run) => !run.error);
+  for (const run of runs) {
+    if (run.error) console.error(`${run.projectRoot}：${run.error}`);
+    else if (!options.json) console.log(`${run.projectRoot}\n  本地入口：${run.plan.entry}`);
+  }
+  if (options.plan || !ready.length) return printResult();
+
+  const confirmed = options.yes || options.apply
+    || (interactive && !options.json && await askForConfirmation('按 y 保存以上本地配置，其他键取消: '));
+  if (!confirmed) {
+    if (interactive && !options.json) {
+      console.log('已取消初始化。');
+      return 0;
+    }
+    ready.forEach((run) => { run.status = 2; });
+    if (options.json) printResult();
+    console.error('未保存本地配置。非交互初始化需要 --yes。');
+    return 2;
+  }
+
+  for (const run of ready) {
+    try {
+      run.receipt = applyLocalInit(run.plan);
+      run.outcome = '本地配置已保存';
+      if (!options.json && !projects) console.log(run.outcome);
+    } catch (error) {
+      run.status = 2;
+      run.error = error.message;
+      run.outcome = '保存失败';
+      console.error(`${run.projectRoot}：${run.error}`);
+    }
+  }
+  if (chooseAgent && agent) {
+    for (const run of ready.filter((entry) => entry.receipt)) {
+      run.status = openAgent(agent, run.projectRoot, localAgentPrompt(run.receipt, options.prompt), true);
+      if (run.status !== 0) run.outcome = `本地配置已保存，Agent 退出码 ${run.status}`;
+      if (run.status === 130) break;
+    }
+  }
+  return printResult();
 }
 
 async function runInit(options) {
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  let deferredAgent = null;
-  let selectedAgent = null;
+  if (!options.project && interactive && !options.json) {
+    const mode = await selectWithArrows('选择接入方式', INIT_MODE_CHOICES);
+    options = { ...options, project: mode.value === 'project' };
+    console.log(`✓ 接入方式: ${mode.label}`);
+  }
+
+  const requested = options.agent || process.env.HEK_AGENT;
+  if (!options.project && !options.direct && requested && !findAgent(requested)) {
+    throw new Error(`不支持的 AI Agent：${requested}`);
+  }
+  if (!options.project && !options.direct && options.open && !options.noOpen && !options.json && !interactive && !requested) {
+    throw new Error('非交互环境使用 --open 时，请指定要打开的 Agent。');
+  }
+  const { projects, projectRoot } = await selectInitProjects(options, interactive);
+  if (projects?.length === 0) {
+    console.log('未选择仓库，已取消初始化。');
+    return 0;
+  }
+  if (!options.project) return runLocalInit(options, interactive, projects, projectRoot);
+  if (!options.projectRoot && projectRoot) options = { ...options, projectRoot };
+
   if (options.direct && (options.agent || process.env.HEK_AGENT)) {
     console.error('已指定 --direct：忽略 --agent/HEK_AGENT，执行确定性安装。');
   }
@@ -688,13 +864,18 @@ async function runInit(options) {
     return 2;
   }
 
+  if (projects?.length > 1 && options.unitId) {
+    console.error('--unit-id 仅适用于单个仓库，请为每个仓库分别指定单元 ID。');
+    return 2;
+  }
+
   if (interactive && !options.json && !options.tier) {
     options.tier = await selectTier();
   }
 
   if (interactive && !options.json && !options.direct && !requestedAgent) {
     try {
-      selectedAgent = await selectAgent(options);
+      const selectedAgent = await selectAgent(options);
       if (selectedAgent) options.agent = selectedAgent.id;
     } catch (error) {
       console.error(`Agent 选择失败: ${error.message}`);
@@ -702,32 +883,25 @@ async function runInit(options) {
     }
   }
 
-  const planned = invoke('plan', { ...options, json: true, forwardAgent: true }, true);
-  if (planned.status !== 0) {
-    process.stdout.write(planned.stdout || '');
-    process.stderr.write(planned.stderr || '');
-    return planned.status || 2;
+  const targets = projects ? projects.map((project) => ({ ...options, projectRoot: project.path })) : [options];
+  const runs = targets.map(prepareInit);
+  const ready = runs.filter((run) => run.status === 0);
+  if (options.plan || !ready.length) {
+    if (projects) return reportInitBatch(runs, options);
+    if (options.json) process.stdout.write(runs[0].planned.stdout || '');
+    return runs[0].status;
   }
-  const plan = parsePlan(planned.stdout);
-  const projectRoot = plan && plan.project_root
-    ? plan.project_root
-    : (options.projectRoot ? path.resolve(options.projectRoot) : process.cwd());
-  if (!options.json) summarizePlan(planned.stdout);
-
-  if (options.plan) {
-    if (options.json) process.stdout.write(planned.stdout);
-    return 0;
-  }
-
+  let deferredAgent = null;
+  let agentFirst = null;
   if (!options.direct && !options.json && interactive) {
-    const agent = selectedAgent || (requestedAgent ? findAgent(requestedAgent) : null);
+    const agent = findAgent(options.agent || requestedAgent);
     if (agent && !options.noOpen) {
       if (agent.kind === 'manual') deferredAgent = agent;
-      else return openAgent(agent, projectRoot, buildAgentPrompt(projectRoot, options));
+      else agentFirst = agent;
     }
   }
 
-  if (!deferredAgent && !options.direct && !options.json && !interactive && (options.agent || process.env.HEK_AGENT)) {
+  if (!options.direct && !options.json && !interactive && requestedAgent) {
     try {
       deferredAgent = await selectAgent(options);
     } catch (error) {
@@ -737,42 +911,68 @@ async function runInit(options) {
     if (!options.open) deferredAgent = null;
   }
 
-  const confirmed = options.yes || options.apply || (!options.json && await askForConfirmation());
+  const prompt = projects ? `按 y 应用以上 ${ready.length} 个仓库的计划，其他键取消: ` : undefined;
+  const confirmed = agentFirst || options.yes || options.apply || (!options.json && await askForConfirmation(prompt));
   if (!confirmed) {
     if (options.json) {
-      process.stdout.write(planned.stdout);
-      console.error('未执行写入：--json 模式需要 --yes 才会应用（harness-engineering-kit init --yes）。');
+      console.error('未执行写入：--json 模式需要 --yes 才会应用（hek init --project --yes）。');
+      if (projects) {
+        ready.forEach((run) => { run.status = 2; });
+        return reportInitBatch(runs, options);
+      }
+      process.stdout.write(runs[0].planned.stdout);
       return 2;
     }
     if (!interactive) {
-      console.error('未执行写入：非交互环境请使用 harness-engineering-kit init --yes。');
+      console.error('未执行写入：非交互环境请使用 hek init --project --yes。');
       return 2;
     }
     console.log('已取消，未修改项目。');
     return 0;
   }
 
+  for (const [index, run] of ready.entries()) {
+    if (projects && !options.json) console.log(`\n初始化 ${run.projectRoot}`);
+    run.status = agentFirst
+      ? openAgent(agentFirst, run.projectRoot, buildAgentPrompt(run.projectRoot, run.options))
+      : applyInit(run, deferredAgent, Boolean(projects));
+    if (run.status === 130) {
+      for (const remaining of ready.slice(index)) {
+        remaining.status = 130;
+        remaining.outcome = '已取消';
+      }
+      break;
+    }
+    run.outcome = run.status !== 0 ? `失败（退出码 ${run.status}）` : (agentFirst ? 'Agent 会话已结束' : '初始化完成');
+  }
+  return projects ? reportInitBatch(runs, options) : runs[0].status;
+}
+
+function applyInit(run, deferredAgent, batch) {
+  const { options, projectRoot } = run;
   if (options.json) {
     const modes = options.noCheck ? ['apply'] : ['apply', 'check'];
     const receipt = invoke(modes, { ...options, json: true, forwardAgent: true }, true);
-    process.stdout.write(receipt.stdout || '');
+    run.receipt = parsePlan(receipt.stdout);
+    if (!batch) process.stdout.write(receipt.stdout || '');
     process.stderr.write(receipt.stderr || '');
     if (receipt.status !== 0) printPlaceholderHint(receipt.stdout);
     if (receipt.status !== 0) printIdentityHint(receipt.stdout);
-    return typeof receipt.status === 'number' ? receipt.status : 2;
+    return receipt.status ?? (receipt.signal === 'SIGINT' ? 130 : 2);
   }
 
   const applied = invoke('apply', options);
-  if (applied.status !== 0) return applied.status || 2;
+  if (applied.status !== 0) return applied.status ?? (applied.signal === 'SIGINT' ? 130 : 2);
   let checkStatus = 0;
   if (!options.noCheck) {
     const checked = invoke('check', options, true);
     process.stdout.write(checked.stdout || '');
     process.stderr.write(checked.stderr || '');
-    checkStatus = checked.status || 0;
+    checkStatus = checked.status ?? (checked.signal === 'SIGINT' ? 130 : 2);
     if (checkStatus !== 0) printPlaceholderHint(checked.stdout);
     if (checkStatus !== 0) printIdentityHint(checked.stdout);
   }
+  if (checkStatus === 130) return checkStatus;
   if (deferredAgent && !options.noOpen) {
     const agentStatus = openAgent(deferredAgent, projectRoot, buildAgentPrompt(projectRoot, options));
     if (options.noCheck) return agentStatus;
@@ -781,7 +981,7 @@ async function runInit(options) {
     const rechecked = invoke('check', { ...options, json: true }, true);
     process.stdout.write(rechecked.stdout || '');
     process.stderr.write(rechecked.stderr || '');
-    const finalStatus = typeof rechecked.status === 'number' ? rechecked.status : 2;
+    const finalStatus = rechecked.status ?? (rechecked.signal === 'SIGINT' ? 130 : 2);
     if (finalStatus !== 0) printPlaceholderHint(rechecked.stdout);
     if (finalStatus !== 0) printIdentityHint(rechecked.stdout);
     return finalStatus !== 0 ? finalStatus : agentStatus;

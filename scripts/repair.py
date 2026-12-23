@@ -379,7 +379,7 @@ def diagnose(root: Path, source: Path, agent: str | None, tier: int) -> dict[str
             "control-plane",
             "manual",
             "no Harness control plane detected in this project",
-            remedy="Run `hek init` (or the onboarding playbook) to install Harness, then rerun `hek repair`.",
+            remedy="Run `hek init` and select project mode to install Harness, then rerun `hek repair`.",
         )
         result["findings"] = ordered(findings)
         result["repairs"] = []
@@ -395,8 +395,8 @@ def diagnose(root: Path, source: Path, agent: str | None, tier: int) -> dict[str
             "manual",
             "this project uses the pre-0.6 layout and must be migrated rather than repaired",
             remedy=(
-                "Run `hek init --plan` to review the moves and deletions, then "
-                "`hek init --apply`. Repair will not relocate project content."
+                "Run `hek init --project --plan` to review the moves and deletions, then "
+                "`hek init --project --apply`. Repair will not relocate project content."
             ),
         )
         result["findings"] = ordered(findings)

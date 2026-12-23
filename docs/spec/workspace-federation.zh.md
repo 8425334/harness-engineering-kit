@@ -425,7 +425,7 @@ breaking 变更：provider 必须在 `publishes[].breaking_policy: semver` 下�
 - `main()`（第 872 行起）在既有 if 链末增加 `if (parsed.command === 'workspace') return runWorkspace(parsed.options);`。
 - `usage()` 增加 workspace 段落；`exec` 的 session root 传入并写入 `HEK_SESSION_ROOT`。
 - 新增 `runWorkspace()`，通过 Python 子进程调用 `scripts/workspace_ctl.py`，保持 Python 实现为唯一逻辑源；不要复用只接受 onboard mode 的现有 `invoke()`。
-- `baseArgs()` 透传 `unitId` 到 `onboard.py`，使 `hek init --unit-id <id>` 与直接调用 Python 入口保持一致。
+- `baseArgs()` 透传 `unitId` 到 `onboard.py`，使 `hek init --project --unit-id <id>` 与直接调用 Python 入口保持一致。
 
 ## 7. 代码改动清单
 
@@ -539,7 +539,7 @@ breaking 变更：provider 必须在 `publishes[].breaking_policy: semver` 下�
 | 0.6.0 单仓安装（仓内无独立仓） | 1.0.0 单仓 | 无需动作；identity 缺失即跳过联邦逻辑 |
 | 0.6.0 单仓安装（仓内嵌有独立 Git 仓） | 联邦 | I14 的 guard 会阻断 AI 编码；必须先把子仓移出父仓目录成为平级仓。过渡期见 §12.5 豁免通道 |
 | 含无关产品目录的工程（如自带 `VERSION=1.0.0` 的 `docs/methodology`、`docs/sdd`） | 联邦 | 按 §5.10 证据化收紧后判定为 `fresh`，只产出 `legacy.unverified` warning；不再被误判为 HEK 旧安装，也不再出现无法满足的 `downgrade` 阻断 |
-| 多个平级独立仓 | 联邦 | 各仓新增 `.hek/project/identity.yaml`（`hek init --unit-id <id>` 生成草稿），补 `.gitignore` 片段 |
+| 多个平级独立仓 | 联邦 | 各仓新增 `.hek/project/identity.yaml`（`hek init --project --unit-id <id>` 生成草稿），补 `.gitignore` 片段 |
 | 工程级嵌套（异仓） | 联邦 | 子仓移出父仓目录成为平级仓，各自装 harness，补 identity；父仓从权限中移除子仓路径。迁移期间由 `nesting.waived` 豁免放行，`verify` 仍报 blocked 直到拆分完成 |
 | 中心 `workspace.yaml` 草案 | 联邦 | 删除中心文件；把其中的 unit 与契约信息分别落到各 unit 的 identity |
 | vendored 完整 kit | 版本 pin | 保留 `.hek/project`、`.hek/context`、`.hek/fitness`；`.hek/kit` 由 pin 版本获取。离线要求高时可保留 vendored 拷贝，但必须由 pin 生成并校验 digest |

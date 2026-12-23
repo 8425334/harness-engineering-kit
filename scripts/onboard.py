@@ -207,28 +207,27 @@ class WorkspaceRootError(ValueError):
     """The requested root is a workspace (many units), not a single project."""
 
 
-def looks_like_workspace_root(directory: Path) -> bool:
-    """True when ``directory`` only contains other Git repositories.
-
-    Orchestration roots must never be mistaken for a project: ``--unit-id`` (or
-    an explicit ``--project-root``) is required so the installer never writes a
-    control plane at the workspace level.
-    """
+def child_git_roots(directory: Path) -> list[Path]:
+    """Find direct Git children, including worktrees with a .git file."""
     try:
-        children = list(directory.iterdir())
+        return sorted(
+            (child for child in directory.iterdir() if is_git_root(child)),
+            key=lambda child: (child.name.casefold(), child.name),
+        )
     except OSError:
-        return False
-    repositories = [
-        child
-        for child in children
-        if child.is_dir() and ((child / ".git").is_dir() or (child / ".git").is_file())
-    ]
-    return len(repositories) >= 2
+        return []
 
 
-def project_root(value: Path | None) -> Path:
-    if value:
-        return value.resolve()
+def is_git_root(directory: Path) -> bool:
+    marker = directory / ".git"
+    return marker.is_dir() or marker.is_file()
+
+
+def looks_like_workspace_root(directory: Path) -> bool:
+    return not is_git_root(directory) and len(child_git_roots(directory)) >= 2
+
+
+def enclosing_git_root() -> Path | None:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -238,13 +237,22 @@ def project_root(value: Path | None) -> Path:
         )
         return Path(result.stdout.strip()).resolve()
     except (OSError, subprocess.CalledProcessError):
-        current = Path.cwd().resolve()
-        if looks_like_workspace_root(current):
-            raise WorkspaceRootError(
-                "current directory contains multiple Git units; run the command with an explicit "
-                "--project-root <unit> (or `hek workspace exec <unit> -- hek init`)"
-            )
-        return current
+        return None
+
+
+def project_root(value: Path | None) -> Path:
+    if value:
+        return value.resolve()
+    git_root = enclosing_git_root()
+    if git_root is not None:
+        return git_root
+    current = Path.cwd().resolve()
+    if looks_like_workspace_root(current):
+        raise WorkspaceRootError(
+            "current directory contains multiple Git units; use `hek init` in an interactive terminal, "
+            "`hek init --all` to select all units, or --project-root <unit> to select one"
+        )
+    return current
 
 
 def render_identity_template(template: str, *, unit_id: str, workspace_id: str, unit_kind: str, repo_url: str) -> str:
@@ -1919,7 +1927,7 @@ def check_kit_identity(root: Path, source: Path) -> list[str]:
     if identity is None:
         return [
             f"kit identity missing: {layout.relative('kit_identity')} does not record the installed Kit content; "
-            "run `hek init --apply` from the Kit checkout you intend to run"
+            "run `hek init --project --apply` from the Kit checkout you intend to run"
         ]
     actions = source_actions(source, root, 1, detect_status(root), None)
     drift = content_drift(source, root, actions)
@@ -1931,7 +1939,7 @@ def check_kit_identity(root: Path, source: Path) -> list[str]:
         failures.append(
             f"kit content drift: installed {recorded[:12]} does not match Kit {digest[:12]}"
             + (f" (differing: {examples})" if examples else "")
-            + "; run `hek init --apply` from the Kit checkout you intend to run"
+            + "; run `hek init --project --apply` from the Kit checkout you intend to run"
         )
     recorded_version = identity.get("version")
     installed_version = read_version(installed_version_path(root))
@@ -2020,8 +2028,24 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="run deterministic checks after onboarding")
     parser.add_argument("--uninstall", action="store_true", help="plan or apply removal of an installed Harness control plane")
     parser.add_argument("--keep-project-facts", action="store_true", help="keep root adapters and project configuration when uninstalling")
+    parser.add_argument("--list-init-projects", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
+
+    if args.list_init_projects:
+        current = Path.cwd().resolve()
+        git_root = current if is_git_root(current) else enclosing_git_root()
+        projects = []
+        if git_root is None:
+            for root in child_git_roots(current):
+                version_path = installed_version_path(root)
+                projects.append({
+                    "path": str(root),
+                    "installed": version_path.is_file() or layout.receipt_path(root).is_file(),
+                    "version": read_version(version_path),
+                })
+        print(json.dumps({"project_root": str(git_root or current), "projects": projects}))
+        return 0
 
     try:
         root = project_root(args.project_root)

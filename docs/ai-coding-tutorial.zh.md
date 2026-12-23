@@ -482,7 +482,7 @@ Self-Refine 是有界辅助：同一个模型可能重复同一个错误，所�
 
 ```bash
 cd your-project
-npx --yes --package github:8425334/harness-engineering-kit hek init
+npx --yes --package github:8425334/harness-engineering-kit hek init --project
 # 也可以从本地 Kit 副本做「对话式接入」：
 #   python3 <kit>/scripts/onboard.py --project-root . --source-root <kit> --plan --json   # 只读计划
 #   python3 <kit>/scripts/onboard.py --project-root . --source-root <kit> --agent claude --tier 2 --apply --json

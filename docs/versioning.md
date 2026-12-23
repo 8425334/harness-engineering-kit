@@ -39,7 +39,7 @@ Every successful apply records that identity in `.hek/state/kit-identity.json`
 `content_drift` names the files: `missing`, `modified`, and `stale` for
 resources the Kit no longer ships. A same-version difference raises the
 `version.same-content-drift` warning in the plan and fails `hek check`, with the
-remedy to re-run `hek init --apply` from the checkout the project is meant to
+remedy to re-run `hek init --project --apply` from the checkout the project is meant to
 run. `hek repair` reports the same facts as `kit-identity-drift` and
 `kit-identity-missing` findings and re-records the identity when it runs. Stale
 files are reported but never deleted by an upgrade: only `hek uninstall`

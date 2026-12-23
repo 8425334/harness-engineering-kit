@@ -24,7 +24,7 @@ written to:
 
 `openspec/` stays at the repository root: OpenSpec resolves its own root from the
 working directory, and the Skills it generates hardcode root-relative paths.
-`hek init` migrates a pre-0.6 installation into this layout. It relocates and
+`hek init` in project mode migrates a pre-0.6 installation into this layout. It relocates and
 deletes only inside the superseded `docs/methodology/` tree, preserves any
 destination that already exists, keeps files edited between planning and applying,
 and lists every human follow-up — see [Versioning and Upgrades](docs/versioning.md).
@@ -91,7 +91,12 @@ npx --yes --package github:8425334/harness-engineering-kit hek init
 npx --yes --package /path/to/harness-engineering-kit hek init
 ```
 
-Choose an installed AI agent, confirm the plan, and the selected agent panel opens with an onboarding prompt. Plain `npx hek init` requires an npm-published package or a locally installed dependency; this project does not rely on that form.
+Use the arrow keys in `hek init` to choose a mode and then an agent.
+
+- **Local mode (default)** saves a personal `AGENTS.md` in the current user's data directory for each Git checkout. HEK passes the path to the selected agent on launch. The repository's native instructions retain precedence, and reinitializing preserves personal edits. Personal instructions reference the methodology shipped with the Kit.
+- **Project mode** installs or updates the repository control plane. The menu offers full and lightweight tiers. The installer preserves existing `AGENTS.md` files and applies the usual version checks to Kit-managed resources.
+
+Plain `npx hek init` requires an npm-published package or a locally installed dependency.
 
 If you want to type `hek init` directly in any target project, install the command globally from GitHub once (this does not use the npm package registry or require publishing a package):
 
@@ -103,14 +108,18 @@ hek init
 
 The `npx` form is intentionally ephemeral; without a global install, use the full `npx --package ... hek init` command each time.
 
+Run `hek init` from a directory containing multiple Git repositories to see the direct child repositories and their installed versions. All are selected by default. Use the arrow keys to move, Space to toggle a repository, A to select or clear all, and Enter to continue. CLI agents open a separate session for each repository in order.
+
+Use `hek init --all --yes` to save local profiles for all direct child repositories in automation. Use `hek init --project --all --yes` to install the repository control plane. Add `--json` for per-repository plans or receipts and exit codes.
+
 Claude Code, Codex, OpenCode, Cursor, and Gemini CLI are supported. WorkBuddy and Trae Work are supported through a manual handoff because they do not expose a stable CLI contract. For scripts or explicit selection:
 
 ```bash
-npx --yes --package github:8425334/harness-engineering-kit hek init --agent codex --open --yes
-npx --yes --package github:8425334/harness-engineering-kit hek init --agent opencode --open --yes
-npx --yes --package github:8425334/harness-engineering-kit hek init --direct --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --agent codex --open --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --agent opencode --open --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --direct --yes
 npx --yes --package github:8425334/harness-engineering-kit hek agents
-npx --yes --package github:8425334/harness-engineering-kit hek init --plan --json
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --plan --json
 npx --yes --package github:8425334/harness-engineering-kit hek doctor --json
 npx --yes --package github:8425334/harness-engineering-kit hek repair --yes
 npx --yes --package github:8425334/harness-engineering-kit hek handoff --agent workbuddy
@@ -125,7 +134,7 @@ npx --yes --package github:8425334/harness-engineering-kit hek uninstall --yes -
 Several independent repositories can cooperate without a central repository. Each unit commits `.hek/project/identity.yaml`, and the group view is projected on demand:
 
 ```bash
-npx --yes --package github:8425334/harness-engineering-kit hek init --unit-id backend-api --yes
+npx --yes --package github:8425334/harness-engineering-kit hek init --project --unit-id backend-api --yes
 npx --yes --package github:8425334/harness-engineering-kit hek workspace discover --root .. --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace verify --root .. --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace context src/api/order.ts --json
@@ -140,13 +149,13 @@ npx --yes --package github:8425334/harness-engineering-kit hek workspace status 
 
 `guard --stdin` is the same gate for a host agent's write hook: it reads the tool payload (for example `{"tool_input":{"file_path":"src/app.ts"}}`) from stdin and denies the call with exit 2 when the target is nested or belongs to another unit. A payload it cannot interpret is reported as information rather than treated as a violation, so an unfamiliar hook runtime never blocks every write.
 
-For a desktop Agent without a CLI, first install the project controls with `hek init --direct --yes`, then run `hek handoff --agent workbuddy` or `hek handoff --agent trae-work`. Open the project in that Agent, copy the generated prompt, and let it read the repository's `AGENTS.md`/`CLAUDE.md` and `.hek/project/agent-policy.yaml`. `handoff` never launches an unknown desktop application and never writes project files.
+For a desktop Agent without a CLI, first install the project controls with `hek init --project --direct --yes`, then run `hek handoff --agent workbuddy` or `hek handoff --agent trae-work`. Open the project in that Agent, copy the generated prompt, and let it read the repository's `AGENTS.md`/`CLAUDE.md` and `.hek/project/agent-policy.yaml`. `handoff` never launches an unknown desktop application and never writes project files.
 
-Interactive `init` asks for the install scope first (full or lightweight, chosen with the arrow keys when `--tier` is not given), then opens the selected Agent and lets that Agent perform onboarding. The selected Agent receives only its native root adapter (`CLAUDE.md` for Claude Code, `GEMINI.md` for Gemini CLI, and `AGENTS.md` for Codex/OpenCode and compatible Agents) and its matching project Skill. Pick the skip entry in the agent menu for the compatibility deterministic flow, which installs all supported adapters, and it falls back automatically when no agent is installed. Non-interactive runs never launch an external process unless `--open` is supplied, and `--open` there requires `--agent`/`HEK_AGENT`. `--json` switches to machine-readable output: it never opens an agent and never prompts — without `--yes` init prints the read-only plan and exits 2; with `--yes` it applies, checks, and prints one JSON receipt (including an `errors` receipt when apply fails and rolls back). Use `HEK_AGENT` instead of `--agent`, or `--prompt` to customize the first prompt sent to terminal agents (prompts are delivered as a single line so Windows `cmd.exe` cannot truncate them). The default prompt understands and answers directly in the user's language without a Chinese→English→Chinese translation pass. Static rules form a stable prefix, while project paths, tier, Agent, and authorization stay in the dynamic suffix for better context-cache reuse.
+After the target repositories are selected, project mode asks for the install scope (full or lightweight, chosen with the arrow keys when `--tier` is not given), then opens the selected Agent and lets that Agent perform onboarding. The selected Agent receives only its native root adapter (`CLAUDE.md` for Claude Code, `GEMINI.md` for Gemini CLI, and `AGENTS.md` for Codex/OpenCode and compatible Agents) and its matching project Skill. Pick the skip entry in the agent menu for the compatibility deterministic flow, which installs all supported adapters, and it falls back automatically when no agent is installed. Non-interactive runs never launch an external process unless `--open` is supplied, and `--open` there requires `--agent`/`HEK_AGENT`. `--json` switches to machine-readable output: it never opens an agent and never prompts — without `--yes` init prints the read-only plan and exits 2; with `--yes` it applies, checks, and prints one JSON receipt (including an `errors` receipt when apply fails and rolls back). Use `HEK_AGENT` instead of `--agent`, or `--prompt` to customize the first prompt sent to terminal agents (prompts are delivered as a single line so Windows `cmd.exe` cannot truncate them). The default prompt understands and answers directly in the user's language without a Chinese→English→Chinese translation pass. Static rules form a stable prefix, while project paths, tier, Agent, and authorization stay in the dynamic suffix for better context-cache reuse.
 
-A fresh project's placeholders must be filled from real repository facts before the post-init check passes, so an unattended `init --direct --yes` on a fresh project installs the scaffolding and then intentionally exits 2; upgrade runs on an already-configured project pass directly. Use `--no-check` for scaffold-only automation, or open an Agent (`--agent <id> --open --yes`) to complete the fill-and-check loop after the deterministic install.
+A fresh project's placeholders must be filled from real repository facts before the post-init check passes, so an unattended `init --project --direct --yes` on a fresh project installs the scaffolding and then intentionally exits 2; upgrade runs on an already-configured project pass directly. Use `--no-check` for scaffold-only automation, or open an Agent (`--project --agent <id> --open --yes`) to complete the fill-and-check loop after the deterministic install.
 
-`hek init` is Agent-driven: it asks for the install scope, selects an installed Agent, opens that Agent's CLI in the resolved project root, and passes the Kit path plus the onboarding contract and selected Agent target. The Agent reads project facts, generates the read-only plan, asks for confirmation, fills project-specific values, applies the canonical script, and runs deterministic checks. Tier 1 (lightweight) installs the core control plane plus the minimal staged Fitness executor and SDD sync rule required by lifecycle gates; the default Tier 2 (full) additionally installs the complete Fitness rule set and lesson memory. Each run writes `.hek/state/onboarding.json` with the source version, file digests, created/updated/preserved files, and verification result. Use `--direct` only when a headless compatibility install is explicitly wanted; it ignores `--agent` and `HEK_AGENT` and installs all supported adapters.
+Project mode is Agent-driven: it asks for the install scope, selects an installed Agent, opens that Agent's CLI in the resolved project root, and passes the Kit path plus the onboarding contract and selected Agent target. The Agent reads project facts, generates the read-only plan, asks for confirmation, fills project-specific values, applies the canonical script, and runs deterministic checks. Tier 1 (lightweight) installs the core control plane plus the minimal staged Fitness executor and SDD sync rule required by lifecycle gates; the default Tier 2 (full) additionally installs the complete Fitness rule set and lesson memory. Each run writes `.hek/state/onboarding.json` with the source version, file digests, created/updated/preserved files, and verification result. Use `--direct` only when a headless compatibility install is explicitly wanted; it ignores `--agent` and `HEK_AGENT` and installs all supported adapters.
 
 Version-aware upgrades compare the installed `.hek/VERSION` with the Kit version, synchronize all canonical resources for lower-to-higher upgrades, block downgrades, and report any release-specific migration review. Equal versions are not taken as proof of equal content: every checkout has a `source_fingerprint` over the shipped assets, every apply records it in `.hek/state/kit-identity.json`, and the plan, `hek check`, and `hek doctor` report `identity_relation` with the exact drifting files instead of silently accepting a same-version update. See [Versioning and Upgrades](docs/versioning.md).
 
