@@ -104,6 +104,24 @@ test('workspace discover output matches the Python entry point', () => {
   }
 });
 
+test('UI federation query keeps the cache untouched and workspace pin forwards the requested version', () => {
+  const fixture = buildFixture('pair-ok');
+  try {
+    const unit = path.join(fixture, 'backend-api');
+    const target = path.join(unit, '.hek', 'state', 'workspace-projection.json');
+    const result = run(['ui', 'workspace', '--root', fixture], { cwd: unit });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(JSON.parse(result.stdout).data.units.length, 2);
+    assert.equal(fs.existsSync(target), false);
+    const pinned = run(['workspace', 'pin', '--root', fixture, '--version=99.0.0', '--json'], { cwd: unit });
+    assert.equal(pinned.status, 2, pinned.stderr || pinned.stdout);
+    assert.equal(JSON.parse(pinned.stdout).status, 'blocked');
+    assert.equal(fs.existsSync(path.join(unit, '.hek', 'state', 'kit-pin.json')), false);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test('workspace guard and verify surface blocked exit codes', () => {
   const fixture = buildFixture('nested');
   try {
@@ -133,7 +151,7 @@ test('workspace exec runs inside the unit root with HEK_* injected', () => {
     ], { cwd: fixture });
     assert.equal(completed.status, 0, completed.stderr);
     const [cwd, unit] = completed.stdout.trim().split(/\r?\n/);
-    assert.equal(path.resolve(cwd), path.resolve(path.join(fixture, 'backend-api')));
+    assert.equal(fs.realpathSync.native(cwd), fs.realpathSync.native(path.join(fixture, 'backend-api')));
     assert.equal(unit, 'backend-api');
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
@@ -141,8 +159,12 @@ test('workspace exec runs inside the unit root with HEK_* injected', () => {
 });
 
 test('init --unit-id forwards the flag to the Python entry point', () => {
-  const planned = run(['init', '--project', '--plan', '--json', '--unit-id', 'backend-api', '--project-root', root]);
+  const planned = run(['init', '--project', '--plan', '--json', '--unit-id', 'backend-ui', '--project-root', root,
+    '--workspace-id', 'example-workspace', '--unit-kind', 'frontend', '--repo-url', 'https://example.invalid/backend-ui']);
   assert.equal(planned.status, 0, planned.stderr);
   const plan = JSON.parse(planned.stdout);
   assert.ok(plan.actions.some((action) => action.target === '.hek/project/identity.yaml'));
+  assert.deepEqual(plan.identity_draft, {
+    unit_id: 'backend-ui', workspace_id: 'example-workspace', unit_kind: 'frontend', repo_url: 'https://example.invalid/backend-ui',
+  });
 });

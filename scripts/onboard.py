@@ -17,14 +17,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cmp_to_key
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:
     from . import layout
+    from .methodology_common import write_json
+    from .project_operation import is_path_link, operation_lock, plan_id
     from .openspec_common import openspec_environment, openspec_executable
     from .versioning import (
         KIT_DEV_ONLY_SCRIPTS,
@@ -39,6 +42,8 @@ try:
     )
 except ImportError:
     import layout
+    from methodology_common import write_json
+    from project_operation import is_path_link, operation_lock, plan_id
     from openspec_common import openspec_environment, openspec_executable
     from versioning import (
         KIT_DEV_ONLY_SCRIPTS,
@@ -415,7 +420,9 @@ def detect_status(root: Path, agent: str | None = None) -> str:
         )
         if canonical:
             return "current"
-    if any((root / target).exists() for target in ROOT_FILES.values()):
+    installed_markers = [target for target in ROOT_FILES.values() if target.startswith(".hek/")]
+    installed_markers.extend((layout.relative("version"), ONBOARDING_RECEIPT, layout.relative("kit_identity")))
+    if any((root / target).exists() for target in installed_markers):
         return "partial"
     return "fresh"
 
@@ -1011,7 +1018,7 @@ def ensure_safe_target(root: Path, target: Path) -> None:
     current = root
     for part in target.relative_to(root).parts:
         current /= part
-        if current.is_symlink():
+        if is_path_link(current):
             raise OSError(f"refusing to follow symlinked target path: {current}")
 
 
@@ -1063,6 +1070,7 @@ def apply_actions(
     actions: list[Action],
     *,
     identity: dict[str, str] | None = None,
+    finalize: Callable[[list[dict[str, str]]], None] | None = None,
 ) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     snapshots: dict[Path, tuple[bytes, int]] = {}
@@ -1393,7 +1401,9 @@ def apply_actions(
             ensure_dir(target.parent)
             result = copy_file(source_file, target, overwrite)
             results.append({"target": action.target, "result": result, "sha256": sha256(target)})
-    except (OSError, shutil.Error):
+        if finalize is not None:
+            finalize(results)
+    except (OSError, shutil.Error, KeyboardInterrupt):
         # Relocate moved content back first: until this runs, the origin paths are
         # missing, and the created-file cleanup below expects to find the
         # destinations it recorded.
@@ -1431,6 +1441,11 @@ def load_receipt(root: Path) -> dict[str, object] | None:
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def recorded_agent(root: Path) -> str | None:
+    agent = (load_receipt(root) or {}).get("agent")
+    return agent if isinstance(agent, str) and agent in AGENT_TARGETS else None
 
 
 def receipt_entries(receipt: dict[str, object] | None) -> list[dict[str, object]]:
@@ -1480,7 +1495,7 @@ def symlinked_component(root: Path, target: str) -> str | None:
     current = base
     for part in Path(target).parts:
         current = current / part
-        if current.is_symlink():
+        if is_path_link(current):
             return current.relative_to(base).as_posix()
     return None
 
@@ -1658,7 +1673,7 @@ def walk_regular_files(base: Path) -> list[Path]:
         except OSError:
             continue
         for entry in entries:
-            if entry.is_symlink():
+            if is_path_link(entry):
                 continue
             if entry.is_dir():
                 stack.append(entry)
@@ -1736,7 +1751,7 @@ def _empty_subtree(root: Path, base: Path) -> tuple[list[str], list[Path]]:
             blockers.append(f"{_relative_target(root, directory)}: {exc}")
             continue
         for entry in entries:
-            if entry.is_symlink() or not entry.is_dir():
+            if is_path_link(entry) or not entry.is_dir():
                 blockers.append(_relative_target(root, entry))
                 continue
             directories.append(entry)
@@ -1759,7 +1774,10 @@ def _prune_directory(root: Path, path: Path, target: str, pruned_dirs: list[Path
     return {"target": target, "result": "pruned"}
 
 
-def apply_uninstall(root: Path, source: Path, removals: list[Removal]) -> list[dict[str, object]]:
+def apply_uninstall(
+    root: Path, source: Path, removals: list[Removal], *,
+    finalize: Callable[[list[dict[str, object]]], None] | None = None,
+) -> list[dict[str, object]]:
     """Delete planned Harness assets, restoring everything if a delete fails."""
     results: list[dict[str, object]] = []
     backups: dict[Path, tuple[bytes, int]] = {}
@@ -1819,7 +1837,9 @@ def apply_uninstall(root: Path, source: Path, removals: list[Removal]) -> list[d
                 directory.rmdir()
                 pruned_dirs.append(directory)
             results.append({"target": _relative_target(root, candidate), "result": "pruned"})
-    except (OSError, shutil.Error):
+        if finalize is not None:
+            finalize(results)
+    except (OSError, shutil.Error, KeyboardInterrupt):
         for target, (content, mode) in backups.items():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
@@ -1865,6 +1885,7 @@ def run_uninstall(
     as_json: bool,
     should_apply: bool,
     keep_project_facts: bool,
+    expected_plan: str | None = None,
 ) -> int:
     receipt = load_receipt(root)
     if receipt:
@@ -1876,12 +1897,25 @@ def run_uninstall(
             tier = recorded_tier
     removals = uninstall_removals(root, source, receipt, tier, agent, keep_project_facts)
     plan = render_uninstall_plan(root, source, removals, receipt, tier, agent, keep_project_facts)
+    if as_json or expected_plan:
+        plan["source_fingerprint"] = source_fingerprint(source)
+        targets = {item.target: item.kind == "remove-tree" for item in removals}
+        targets[UNINSTALL_RECEIPT] = False
+        plan["plan_id"] = plan_id(root, plan, targets=targets)
 
     if should_apply:
+        if expected_plan and expected_plan != plan.get("plan_id"):
+            return report_blocked(plan, as_json, "plan.changed", "Uninstall plan changed. Preview it again.")
         plan["read_only"] = False
         plan["confirmed_at"] = datetime.now(timezone.utc).isoformat()
+        receipt_path = root / UNINSTALL_RECEIPT
+
+        def save_results(results: list[dict[str, object]]) -> None:
+            write_json(receipt_path, {**plan, "results": results})
+
         try:
-            plan["results"] = apply_uninstall(root, source, removals)
+            ensure_safe_target(root, receipt_path)
+            plan["results"] = apply_uninstall(root, source, removals, finalize=save_results)
         except (OSError, shutil.Error) as exc:
             plan["errors"] = [f"uninstall failed and rolled back: {exc}"]
             if as_json:
@@ -1889,18 +1923,6 @@ def run_uninstall(
             else:
                 print(f"HARNESS UNINSTALL FAILED AND ROLLED BACK: {exc}", file=sys.stderr)
             return 2
-        if removals:
-            receipt_path = root / UNINSTALL_RECEIPT
-            try:
-                receipt_path.parent.mkdir(parents=True, exist_ok=True)
-                receipt_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            except OSError as exc:
-                plan["errors"] = [f"uninstall applied but the receipt could not be written: {exc}"]
-                if as_json:
-                    print(json.dumps(plan, ensure_ascii=False, indent=2))
-                else:
-                    print(f"HARNESS UNINSTALL WARNING: receipt not written: {exc}", file=sys.stderr)
-                return 2
 
     if as_json:
         print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -1952,6 +1974,7 @@ def check_kit_identity(root: Path, source: Path) -> list[str]:
 
 
 def run_check(root: Path, source: Path, agent: str | None = None) -> tuple[int, list[str]]:
+    agent = agent or recorded_agent(root)
     """Prove the installation matches the Kit it claims to be running."""
     context_files = ("AGENTS.md", "CLAUDE.md", "GEMINI.md") if agent is None else (str(agent_target(agent)["root_file"]),)
     failures: list[str] = check_kit_identity(root, source)
@@ -2013,6 +2036,15 @@ def print_apply_summary(plan: dict[str, object]) -> None:
     print(f"Receipt: {ONBOARDING_RECEIPT}")
 
 
+def report_blocked(plan: dict, as_json: bool, code: str, message: str) -> int:
+    plan.update(error_code=code, errors=[message])
+    if as_json:
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+    else:
+        print(f"HARNESS BLOCKED: {message}", file=sys.stderr)
+    return 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path)
@@ -2020,6 +2052,11 @@ def main() -> int:
     parser.add_argument("--agent", choices=tuple(AGENT_TARGETS))
     parser.add_argument("--tier", type=int, choices=(1, 2), default=2)
     parser.add_argument("--unit-id", help="Draft .hek/project/identity.yaml for this workspace unit")
+    parser.add_argument("--workspace-id", help="Shared federation workspace ID for the selected unit")
+    parser.add_argument("--unit-kind", help="Kind of the selected federation unit")
+    parser.add_argument("--repo-url", help="Canonical URL for the selected federation unit")
+    parser.add_argument("--plan-id", help="Require the previewed plan before applying")
+    parser.add_argument("--read-only", action="store_true", help="Check without updating the onboarding receipt")
     parser.add_argument("--name", help=argparse.SUPPRESS)
     parser.add_argument("--stack", help=argparse.SUPPRESS)
     parser.add_argument("--plan", action="store_true", help="print a read-only plan (default)")
@@ -2059,6 +2096,18 @@ def main() -> int:
     if args.apply and not (root / ".git").exists():
         print(f"HARNESS ONBOARDING ERROR: target is not a Git repository: {root}", file=sys.stderr)
         return 2
+    try:
+        writes = args.apply or (args.check and not args.read_only and (root / ONBOARDING_RECEIPT).is_file())
+        with operation_lock(root) if writes else nullcontext():
+            return run_onboarding(args, root, source)
+    except OSError as exc:
+        return report_blocked({"project_root": str(root)}, args.as_json, "operation.error", str(exc))
+    except KeyboardInterrupt:
+        report_blocked({"project_root": str(root)}, args.as_json, "operation.cancelled", "Operation cancelled. Re-read the repository state.")
+        return 130
+
+
+def run_onboarding(args: argparse.Namespace, root: Path, source: Path) -> int:
     if args.uninstall:
         return run_uninstall(
             root,
@@ -2068,6 +2117,7 @@ def main() -> int:
             args.as_json,
             args.apply,
             args.keep_project_facts,
+            args.plan_id,
         )
     agent = args.agent
     status = detect_status(root, agent)
@@ -2078,16 +2128,50 @@ def main() -> int:
     if installed_version is None and status != "fresh":
         version_relation = "unversioned"
     unit_id = args.unit_id.strip() if args.unit_id else None
-    if unit_id and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,63}", unit_id):
-        print("HARNESS ONBOARDING ERROR: --unit-id must match ^[a-z0-9][a-z0-9-]{1,63}$", file=sys.stderr)
-        return 2
+    from workspace import ID_PATTERN, UNIT_KINDS, is_absolute_url
+
+    identity_options = (args.workspace_id, args.unit_kind, args.repo_url)
+    if ((args.unit_id is not None and not (unit_id and ID_PATTERN.fullmatch(unit_id)))
+            or (any(value is not None for value in identity_options) and not unit_id)):
+        return report_blocked({}, args.as_json, "identity.invalid", "A valid --unit-id is required for identity options.")
+    if args.workspace_id is not None and not ID_PATTERN.fullmatch(args.workspace_id):
+        return report_blocked({}, args.as_json, "identity.invalid", "Invalid --workspace-id.")
+    if args.unit_kind is not None and args.unit_kind not in UNIT_KINDS:
+        return report_blocked({}, args.as_json, "identity.invalid", "Invalid --unit-kind.")
+    if args.repo_url is not None and (not is_absolute_url(args.repo_url) or re.search(r'[\s"\\]', args.repo_url)):
+        return report_blocked({}, args.as_json, "identity.invalid", "Invalid --repo-url. Use an absolute Git URL.")
+    identity_values = None
+    if unit_id:
+        identity_values = {
+            "unit_id": unit_id,
+            "workspace_id": args.workspace_id or root.name,
+            "unit_kind": args.unit_kind or "backend",
+            "repo_url": args.repo_url or git_remote_url(root),
+        }
     actions = source_actions(source, root, effective_tier, status, agent, unit_id)
     plan = render_plan(root, source, effective_tier, status, actions, agent, installed_version, target_version)
+    unsupported_transition = version_relation in {"downgrade", "invalid", "unknown-target", "unversioned"}
+    if unsupported_transition:
+        plan["blocked"] = True
+        plan["errors"] = [f"unsupported version transition: {version_relation}"]
     if status == "relayout":
         plan["migration_required"] = True
+    if identity_values:
+        plan["identity_draft"] = identity_values
+    if (args.as_json and not args.read_only) or args.plan_id:
+        targets = {ONBOARDING_RECEIPT: False}
+        for action in actions:
+            if action.kind == "openspec-init":
+                targets.update(dict.fromkeys(openspec_skill_directories(action.target), True))
+            elif action.kind != "report":
+                targets[action.target] = action.kind in {"sync-tree", "move-tree"}
+            if action.from_target:
+                targets[action.from_target] = action.kind == "move-tree"
+        plan["plan_id"] = plan_id(root, plan, targets=targets)
+    if args.apply and args.plan_id and args.plan_id != plan.get("plan_id"):
+        return report_blocked(plan, args.as_json, "plan.changed", "Onboarding plan changed. Preview it again.")
 
-    if args.apply and version_relation in {"downgrade", "invalid", "unknown-target", "unversioned"}:
-        plan["errors"] = [f"unsupported version transition: {version_relation}"]
+    if args.apply and unsupported_transition:
         if args.as_json:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
         else:
@@ -2107,18 +2191,15 @@ def main() -> int:
             return 2
         plan["read_only"] = False
         plan["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        identity_values = (
-            {
-                "unit_id": unit_id,
-                "workspace_id": root.name,
-                "unit_kind": "backend",
-                "repo_url": git_remote_url(root),
-            }
-            if unit_id
-            else None
-        )
+        receipt = root / ONBOARDING_RECEIPT
+
+        def save_results(results: list[dict[str, str]]) -> None:
+            write_json(receipt, {**plan, "results": results})
+            plan["results"] = results
+
         try:
-            plan["results"] = apply_actions(root, source, actions, identity=identity_values)
+            ensure_safe_target(root, receipt)
+            apply_actions(root, source, actions, identity=identity_values, finalize=save_results)
         except (OSError, shutil.Error) as exc:
             plan["errors"] = [f"apply failed and rolled back: {exc}"]
             if args.as_json:
@@ -2126,20 +2207,18 @@ def main() -> int:
             else:
                 print(f"HARNESS ONBOARDING FAILED AND ROLLED BACK: {exc}", file=sys.stderr)
             return 2
-        receipt = root / ONBOARDING_RECEIPT
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.check:
         code, failures = run_check(root, source, agent)
         plan["check"] = {"status": "passed" if not failures else "failed", "failures": failures}
         receipt = root / ONBOARDING_RECEIPT
-        if receipt.is_file():
+        if not args.read_only and receipt.is_file():
             try:
+                ensure_safe_target(root, receipt)
                 saved = json.loads(receipt.read_text(encoding="utf-8"))
                 saved["check"] = plan["check"]
-                receipt.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                pass
+                write_json(receipt, saved)
+            except (OSError, UnicodeError, ValueError) as exc:
+                return report_blocked(plan, args.as_json, "receipt.error", f"Check result could not be saved: {exc}")
         if failures:
             if args.as_json:
                 print(json.dumps(plan, ensure_ascii=False, indent=2))

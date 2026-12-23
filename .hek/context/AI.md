@@ -30,3 +30,7 @@ and `check_change_workspace.py` validate this repository's own control plane, an
 Start at `README.md` for the installed layout and CLI, `core/harness-engineering.md`
 for the methodology, `core/workspace-federation.md` for multi-unit work, and
 `docs/versioning.md` for upgrade rules.
+`docs/hek-ui.md` specifies the local client commands and their result contract.
+`bin/workbench/` serves the browser client on a loopback address and limits
+operations to repositories in the launch directory and explicitly registered
+external Git roots. The first-time quick action applies the lightweight plan.

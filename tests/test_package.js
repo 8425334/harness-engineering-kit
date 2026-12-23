@@ -2,7 +2,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
@@ -27,7 +29,7 @@ function runNpm(args, options = {}) {
   return run('npm', args, { ...options, shell: process.platform === 'win32' });
 }
 
-test('published package installs and runs without repository-only files', () => {
+test('published package installs and runs without repository-only files', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-package-'));
   try {
     const npmEnv = { npm_config_cache: path.join(directory, 'npm-cache') };
@@ -39,6 +41,10 @@ test('published package installs and runs without repository-only files', () => 
     const includedFiles = new Set(packResults[0].files.map((entry) => entry.path));
     for (const required of [
       'bin/harness-engineering-kit.js',
+      'bin/workbench/server.js',
+      'bin/workbench/index.html',
+      'bin/workbench/app.js',
+      'bin/workbench/style.css',
       'scripts/onboard.py',
       'scripts/verify_skill.py',
       'templates/engineering/SKILL.md',
@@ -81,8 +87,35 @@ test('published package installs and runs without repository-only files', () => 
     assert.equal(planned.status, 0, planned.stderr);
     const plan = JSON.parse(planned.stdout);
     assert.equal(plan.status, 'fresh');
-    assert.equal(plan.source_root, packageRoot);
+    assert.equal(fs.realpathSync.native(plan.source_root), fs.realpathSync.native(packageRoot));
     assert.ok(plan.actions.some((action) => action.target === '.hek/project/agent-policy.yaml'));
+    const ui = run(process.execPath, [cli, 'ui', 'projects', '--project-root', target], { cwd: target });
+    assert.equal(ui.status, 0, ui.stderr || ui.stdout);
+    assert.equal(JSON.parse(ui.stdout).schema_version, 1);
+    const server = spawn(process.execPath, [cli, 'ui', 'serve', '--project-root', target], {
+      cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
+    });
+    const lines = createInterface({ input: server.stdout });
+    try {
+      const [startup] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) });
+      const url = startup.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0];
+      assert.ok(url, startup);
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /HEK 工作台/);
+    } finally {
+      lines.close();
+      if (server.exitCode === null && server.signalCode === null) {
+        const exited = once(server, 'exit');
+        server.kill();
+        await exited;
+      }
+    }
+    const removed = runNpm(['uninstall', '--ignore-scripts', '--no-audit', '--no-fund', 'harness-engineering-kit'], {
+      cwd: consumer, env: npmEnv,
+    });
+    assert.equal(removed.status, 0, removed.stderr);
+    assert.equal(fs.existsSync(packageRoot), false);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

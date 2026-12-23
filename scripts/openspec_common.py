@@ -5,12 +5,44 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 
 LIFECYCLE_OWNER = "openspec"
 GOVERNANCE_PROVIDER = "harness-engineering"
 REQUIRED_WORKFLOWS = ["explore", "propose", "apply", "verify", "sync", "archive"]
+
+
+def change_project_root(change_dir: Path, declared: object) -> Path | None:
+    """Locate the owning checkout from the native change layout."""
+    if not isinstance(declared, str) or not declared:
+        return None
+    resolved = change_dir.resolve()
+    changes = resolved.parent.parent if resolved.parent.name == "archive" else resolved.parent
+    absolute = PureWindowsPath(declared).is_absolute() or PurePosixPath(declared).is_absolute()
+    if changes.name == "changes" and changes.parent.name == "openspec" and (declared == "." or absolute):
+        return changes.parent.parent
+    if absolute:
+        root = Path(declared)
+        if root.is_absolute() and root.is_dir() and resolved.is_relative_to(root.resolve()):
+            return root.resolve()
+    return None
+
+
+def relocated_project_path(root: Path, declared_root: str, value: str) -> Path:
+    """Rebase old absolute references that were inside the previous checkout."""
+    for path_type in (PureWindowsPath, PurePosixPath):
+        reference = path_type(value)
+        if reference.is_absolute():
+            previous_root = path_type(declared_root)
+            if previous_root.is_absolute() and reference.is_relative_to(previous_root):
+                return root.joinpath(*reference.relative_to(previous_root).parts)
+            # A foreign absolute path must never be interpreted as repo-relative.
+            if not Path(value).is_absolute():
+                raise ValueError(f"absolute path belongs to another checkout: {value}")
+            return Path(value)
+    return root / value
 
 #: Workspace federation adds one optional ``workspace`` section to
 #: ``governance.json``. It references unit-local changes and specs; it never

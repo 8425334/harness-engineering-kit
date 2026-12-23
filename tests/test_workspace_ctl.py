@@ -177,6 +177,10 @@ class WorkspaceCliTests(unittest.TestCase):
             pinned = run_workspace(["pin", "--root", str(root), "--json"], root)
             self.assertEqual(pinned.returncode, 0, pinned.stderr)
             self.assertEqual(json.loads(pinned.stdout)["version"], "1.0.0")
+            different = run_workspace(["pin", "--root", str(root), "--version", "99.0.0", "--json"], root / "backend-api")
+            self.assertEqual(different.returncode, 2, different.stderr)
+            self.assertEqual(json.loads(different.stdout)["status"], "blocked")
+            self.assertFalse((root / "backend-api/.hek/state/kit-pin.json").exists())
         with fixture("version-mismatch") as root:
             self.assertEqual(run_workspace(["pin", "--root", str(root)], root).returncode, 2)
 

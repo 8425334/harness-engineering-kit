@@ -10,6 +10,8 @@ and layout migration (`onboard.py`, `layout.py`), OpenSpec governance
 resolution and caching, Fitness protection, lesson memory, repair, and workspace
 federation (`workspace.py`, `workspace_guard.py`, `workspace_ctl.py`,
 `check_identity.py`).
+`ui_query.py` provides repository-local reads, governance evidence and receipts. `project_operation.py` binds project
+previews to repository state and serializes client writes.
 
 ## Boundaries
 

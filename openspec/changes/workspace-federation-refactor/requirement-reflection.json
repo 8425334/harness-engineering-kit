@@ -1,0 +1,28 @@
+{
+  "requirement_id": "workspace-federation-refactor",
+  "source": "现有 OpenSpec proposal、spec、design 和 docs/spec/workspace-federation.zh.md 的回顾",
+  "summary": "让每个 Git 单元独立拥有 OpenSpec 变更及契约，并在本机聚合联邦。",
+  "scope": [
+    "scripts/workspace.py",
+    "scripts/workspace_ctl.py",
+    "scripts/workspace_guard.py",
+    "tests/fixtures/workspace"
+  ],
+  "acceptance": [
+    "三个平级 Git 仓库各有独立变更和规范",
+    "联邦投影验证契约和仓库边界",
+    "单仓接入行为保持兼容"
+  ],
+  "constraints": [
+    "以各仓为治理和文件所有权边界",
+    "工作区仅持有可重新计算的投影",
+    "本记录为当前复核补录"
+  ],
+  "authority": "变更原始提案和规范提供需求依据，未记录历史审批。",
+  "schema_version": 1,
+  "status": "passed",
+  "outcome": "ready",
+  "actor": "Codex",
+  "at": "2026-12-23T11:34:41.537777+00:00",
+  "requirement_digest": "6378b227b5eddce50b758704fed10bbc82e417dad09cf2e218da45f79207666c"
+}

@@ -80,6 +80,8 @@ Project Lesson Memory extends this loop across changes: failures become reviewed
 
 ## CLI Onboarding
 
+Run `hek ui serve` to start the local browser workbench. The versioned `hek ui` JSON interface is also available to other clients. See [the HEK workbench](docs/hek-ui.md).
+
 ### Standalone CLI (`hek`)
 
 The repository ships a dependency-free Node.js entry point. It does not need to be published to npm: run it from GitHub or a local checkout with `npx`:
@@ -215,4 +217,4 @@ Run the complete release-facing verification locally:
 npm run verify
 ```
 
-This covers the Node CLI, Python control scripts, an install-and-run test of the generated npm package, the Engineering Skill source contract, and the backend/frontend/fullstack lifecycle smoke test. CI runs the unit and package-consumer tests on Linux, macOS, and Windows, including the minimum supported Node.js 18 release.
+This covers the Node CLI, Python control scripts, the generated npm package and the Engineering Skill lifecycle. CI runs the full suites with the pinned OpenSpec CLI on Linux, macOS, and Windows, and separately checks the standalone CLI on Node.js 18. OpenSpec 1.12.0 requires Node.js 20.19 or later.

@@ -80,6 +80,7 @@ class RepairTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="hek-repair-")
         self.root = Path(self.temporary.name)
+        (self.root / ".git").mkdir()
         self.addCleanup(self.temporary.cleanup)
         openspec = patch.object(repair, "probe_openspec", return_value=dict(HEALTHY_OPENSPEC))
         openspec.start()

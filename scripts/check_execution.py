@@ -159,7 +159,11 @@ def validate_execution(change_dir: Path, record: dict[str, Any], review: dict[st
         else:
             changed_files.update(str(path) for path in files)
         validate_commands(integration.get("commands"), "execution integration", errors)
-    project_root = Path(str(record.get("project_root", ""))).resolve()
+    from openspec_common import change_project_root
+
+    project_root = change_project_root(change_dir, record.get("project_root"))
+    if project_root is None:
+        return [*errors, "governance.json project_root must identify the owning checkout"]
     for changed in changed_files:
         try:
             (project_root / changed).resolve().relative_to(project_root)

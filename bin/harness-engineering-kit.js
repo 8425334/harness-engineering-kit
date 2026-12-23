@@ -56,6 +56,7 @@ const KEY_HINT = '（↑/↓ 移动，Enter 确认，Ctrl+C 取消）';
 const VALUE_OPTIONS = new Set([
   '--agent', '--prompt', '--project-root', '--source-root', '--tier',
   '--root', '--depth', '--contract', '--unit', '--path', '--session-root', '--unit-id',
+  '--workspace-id', '--unit-kind', '--repo-url', '--plan-id', '--change', '--phase',
 ]);
 
 const WORKSPACE_COMMANDS = new Set(['discover', 'verify', 'context', 'exec', 'guard', 'compat', 'graph', 'run', 'pin', 'status']);
@@ -72,6 +73,8 @@ Usage:
   harness-engineering-kit repair [options]  Diagnose and self-repair the install and environment
   harness-engineering-kit handoff [options] Generate a prompt for a desktop Agent without CLI
   harness-engineering-kit agents [options]  List supported AI agents
+  harness-engineering-kit ui <operation>   Versioned JSON interface for local clients
+  harness-engineering-kit ui serve         Start the local browser workbench
 
 Workspace federation:
   harness-engineering-kit workspace discover [--root <dir>]... [--depth N] [--refresh] [--json]
@@ -92,6 +95,11 @@ Options:
   --source-root <path>   Kit source (default: installed package)
   --tier <1|2>           Install scope: 1 = lightweight, 2 = full (default: 2)
   --unit-id <id>         Draft .hek/project/identity.yaml for this workspace unit
+  --workspace-id <id>    Shared workspace identity for --unit-id
+  --unit-kind <kind>     Kind of the selected workspace unit
+  --repo-url <url>       Canonical Git URL of the selected workspace unit
+  --plan-id <id>         Apply only if the preview still matches
+  --read-only           Suppress writes from check or workspace discover
   --root <path>          Workspace root for a workspace subcommand; repeat to combine roots
   --yes                  Apply init or repair without an interactive confirmation
   --apply                Apply init without an interactive confirmation
@@ -150,8 +158,7 @@ function applyOption(result, name, value) {
   result.options[optionName] = value;
 }
 
-function parseArgs(argv) {
-  const result = { command: null, options: {} };
+function parseArgs(argv, result = { command: null, options: {} }) {
   const args = [...argv];
   while (args.length) {
     const token = args.shift();
@@ -166,16 +173,23 @@ function parseArgs(argv) {
     if (token.startsWith('--') && token.includes('=')) {
       const separator = token.indexOf('=');
       const name = token.slice(0, separator);
-      if (!VALUE_OPTIONS.has(name)) throw new Error(`unknown option: ${token}`);
-      applyOption(result, name, token.slice(separator + 1));
+      if (name === '--version' && result.command === 'workspace' && result.options.subcommand === 'pin') {
+        applyOption(result, '--pin-version', token.slice(separator + 1));
+      } else {
+        if (!VALUE_OPTIONS.has(name)) throw new Error(`unknown option: ${token}`);
+        applyOption(result, name, token.slice(separator + 1));
+      }
       continue;
     }
     if (token === '-h' || token === '--help') result.options.help = true;
-    else if (token === '-v' || token === '--version') result.options.version = true;
+    else if (token === '--version' && result.command === 'workspace' && result.options.subcommand === 'pin') {
+      applyOption(result, '--pin-version', args.shift());
+    } else if (token === '-v' || token === '--version') result.options.version = true;
     else if (token === '--json') result.options.json = true;
     else if (token === '--yes') result.options.yes = true;
     else if (token === '--apply') result.options.apply = true;
     else if (token === '--plan') result.options.plan = true;
+    else if (token === '--read-only') result.options.readOnly = true;
     else if (token === '--project') result.options.project = true;
     else if (token === '--no-check') result.options.noCheck = true;
     else if (token === '--open') result.options.open = true;
@@ -188,7 +202,7 @@ function parseArgs(argv) {
     else if (token === '--stdin') result.options.stdin = true;
     else if (VALUE_OPTIONS.has(token)) {
       applyOption(result, token, args.shift());
-    } else if (result.command === 'workspace' && !token.startsWith('-')) {
+    } else if (['workspace', 'ui'].includes(result.command) && !token.startsWith('-')) {
       if (!result.options.subcommand) result.options.subcommand = token;
       else result.options.positionals = [...(result.options.positionals || []), token];
     } else {
@@ -201,7 +215,7 @@ function parseArgs(argv) {
 function commandAvailable(command) {
   if (!command) return false;
   const probe = process.platform === 'win32'
-    ? spawnSync('where', [command], { stdio: 'ignore', shell: true })
+    ? spawnSync('where.exe', [command], { stdio: 'ignore', windowsHide: true, timeout: 5000 })
     : spawnSync('/bin/sh', ['-c', 'command -v "$1" >/dev/null 2>&1', 'hek', command], { stdio: 'ignore' });
   return probe.status === 0;
 }
@@ -379,6 +393,7 @@ function openAgent(agent, projectRoot, prompt, local = false) {
   let text = prompt || DEFAULT_AGENT_PROMPT;
   if (agent.kind === 'manual' || (local && agent.kind === 'desktop')) {
     console.log(`\n${agent.label} 手动交接`);
+    if (agent.kind === 'manual') console.log(`${agent.label} 不提供可调用 CLI。`);
     console.log(`请在 ${agent.label} 中打开项目：${projectRoot}`);
     console.log('复制下面的提示词发送给 Agent：');
     console.log(text);
@@ -415,10 +430,13 @@ function findPython() {
         ...(process.platform === 'win32' ? [['py', ['-3']]] : []),
       ];
   for (const [command, prefix] of candidates) {
-    const probe = spawnSync(command, [...prefix, '--version'], { stdio: 'ignore' });
-    if (!probe.error && probe.status === 0) return { command, args: prefix };
+    const probe = spawnSync(command, [...prefix, '--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    const match = /\bPython\s+(\d+)\.(\d+)\.(\d+)/.exec(`${probe.stdout || ''}\n${probe.stderr || ''}`);
+    if (!probe.error && probe.status === 0 && match && (Number(match[1]) > 3 || (match[1] === '3' && Number(match[2]) >= 9))) {
+      return { command, args: prefix, version: match.slice(1).join('.') };
+    }
   }
-  throw new Error('Python 3 is required. Install Python 3 or set HARNESS_PYTHON to its executable path.');
+  throw new Error('Python 3 is required (3.9+). Install Python 3 or set HARNESS_PYTHON to its executable path.');
 }
 
 function pythonCommand() {
@@ -500,6 +518,11 @@ function baseArgs(options) {
   }
   if (options.tier) args.push('--tier', options.tier);
   if (options.unitId) args.push('--unit-id', options.unitId);
+  if (options.workspaceId) args.push('--workspace-id', options.workspaceId);
+  if (options.unitKind) args.push('--unit-kind', options.unitKind);
+  if (options.repoUrl) args.push('--repo-url', options.repoUrl);
+  if (options.planId) args.push('--plan-id', options.planId);
+  if (options.readOnly) args.push('--read-only');
   if (options.uninstall) args.push('--uninstall');
   if (options.keepProjectFacts) args.push('--keep-project-facts');
   if (options.json) args.push('--json');
@@ -523,6 +546,7 @@ function workspaceArgs(options) {
   if (subcommand !== 'context' && subcommand !== 'guard') common();
   if (options.json) args.push('--json');
   if (subcommand === 'discover' && options.refresh) args.push('--refresh');
+  if (subcommand === 'discover' && options.readOnly) args.push('--read-only');
   if (subcommand === 'context') {
     if (!positionals.length) throw new Error('workspace context requires a <path>');
     args.push(positionals[0]);
@@ -550,7 +574,7 @@ function workspaceArgs(options) {
     if (positionals.length < 2) throw new Error('workspace run requires <unit>|all and a stage');
     args.push(positionals[0], positionals[1]);
   }
-  if (subcommand === 'pin' && options.version) args.push('--version', options.version);
+  if (subcommand === 'pin' && options.pinVersion) args.push('--version', options.pinVersion);
   return args;
 }
 
@@ -566,6 +590,8 @@ function runWorkspace(options) {
     stdio: 'inherit',
     env: {
       ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONDONTWRITEBYTECODE: '1',
       ...(options.sessionRoot ? { HEK_SESSION_ROOT: path.resolve(options.sessionRoot) } : {}),
     },
   });
@@ -583,7 +609,7 @@ function invoke(modes, options, capture = false) {
     cwd: process.cwd(),
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-    env: capture ? { ...process.env, PYTHONIOENCODING: 'utf-8' } : process.env,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
   });
   if (completed.error) throw completed.error;
   return completed;
@@ -599,6 +625,7 @@ function repairArgs(mode, options) {
     args.push('--agent', agent.id);
   }
   if (options.tier) args.push('--tier', options.tier);
+  if (options.planId) args.push('--plan-id', options.planId);
   if (options.json) args.push('--json');
   return args;
 }
@@ -613,6 +640,7 @@ function invokeRepair(mode, options, capture = false) {
     cwd: process.cwd(),
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
   });
   if (completed.error) throw completed.error;
   return completed;
@@ -761,7 +789,9 @@ function reportInitBatch(runs, { json }) {
 }
 
 async function runLocalInit(options, interactive, projects, projectRoot) {
-  if (options.unitId || options.tier) throw new Error('安装范围和单元 ID 适用于项目模式。');
+  if (options.unitId || options.tier || options.workspaceId || options.unitKind || options.repoUrl) {
+    throw new Error('安装范围和联邦身份适用于项目模式。');
+  }
   const chooseAgent = !options.direct && !options.json && !options.plan && !options.noOpen && (interactive || options.open);
   const agent = chooseAgent ? await selectAgent({ ...options, local: true })
     : (options.direct ? null : findAgent(options.agent || process.env.HEK_AGENT));
@@ -777,7 +807,10 @@ async function runLocalInit(options, interactive, projects, projectRoot) {
   const printResult = () => {
     if (projects) return reportInitBatch(runs, options);
     const [run] = runs;
-    if (options.json) console.log(JSON.stringify(run.receipt || run.plan || { errors: [run.error] }, null, 2));
+    if (options.json) {
+      const payload = run.receipt || run.plan || {};
+      console.log(JSON.stringify(run.error ? { ...payload, error_code: run.errorCode, errors: [run.error] } : payload, null, 2));
+    }
     return run.status;
   };
   const ready = runs.filter((run) => !run.error);
@@ -802,12 +835,17 @@ async function runLocalInit(options, interactive, projects, projectRoot) {
 
   for (const run of ready) {
     try {
+      if (options.planId && options.planId !== run.plan.plan_id) {
+        run.errorCode = 'plan.changed';
+        throw new Error('本地接入计划已变更，请重新预览。');
+      }
       run.receipt = applyLocalInit(run.plan);
       run.outcome = '本地配置已保存';
       if (!options.json && !projects) console.log(run.outcome);
     } catch (error) {
       run.status = 2;
       run.error = error.message;
+      run.errorCode ||= error.code;
       run.outcome = '保存失败';
       console.error(`${run.projectRoot}：${run.error}`);
     }
@@ -823,6 +861,7 @@ async function runLocalInit(options, interactive, projects, projectRoot) {
 }
 
 async function runInit(options) {
+  if (options.all && options.planId) throw new Error('逐仓确认计划时请指定一个 --project-root。');
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
   if (!options.project && interactive && !options.json) {
     const mode = await selectWithArrows('选择接入方式', INIT_MODE_CHOICES);
@@ -950,9 +989,10 @@ async function runInit(options) {
 
 function applyInit(run, deferredAgent, batch) {
   const { options, projectRoot } = run;
+  const approved = { ...options, planId: options.planId || run.plan?.plan_id };
   if (options.json) {
     const modes = options.noCheck ? ['apply'] : ['apply', 'check'];
-    const receipt = invoke(modes, { ...options, json: true, forwardAgent: true }, true);
+    const receipt = invoke(modes, { ...approved, json: true, forwardAgent: true }, true);
     run.receipt = parsePlan(receipt.stdout);
     if (!batch) process.stdout.write(receipt.stdout || '');
     process.stderr.write(receipt.stderr || '');
@@ -961,7 +1001,7 @@ function applyInit(run, deferredAgent, batch) {
     return receipt.status ?? (receipt.signal === 'SIGINT' ? 130 : 2);
   }
 
-  const applied = invoke('apply', options);
+  const applied = invoke('apply', approved);
   if (applied.status !== 0) return applied.status ?? (applied.signal === 'SIGINT' ? 130 : 2);
   let checkStatus = 0;
   if (!options.noCheck) {
@@ -1070,7 +1110,7 @@ async function runUninstall(options) {
     return 0;
   }
 
-  const applied = invoke('apply', { ...invocation, json: true }, true);
+  const applied = invoke('apply', { ...invocation, json: true, planId: options.planId || parsePlan(planned.stdout)?.plan_id }, true);
   if (options.json) {
     process.stdout.write(applied.stdout || '');
     process.stderr.write(applied.stderr || '');
@@ -1185,7 +1225,7 @@ async function runRepair(options, readOnly = false) {
     return 0;
   }
 
-  const applied = invokeRepair('apply', { ...options, json: true }, true);
+  const applied = invokeRepair('apply', { ...options, json: true, planId: options.planId || parsePlan(diagnosis.stdout).plan_id }, true);
   if (options.json) {
     process.stdout.write(applied.stdout || '');
     process.stderr.write(applied.stderr || '');
@@ -1197,13 +1237,22 @@ async function runRepair(options, readOnly = false) {
 }
 
 async function main(argv = process.argv.slice(2)) {
-  let parsed;
+  const parsed = { command: null, options: {} };
   try {
-    parsed = parseArgs(argv);
+    parseArgs(argv, parsed);
   } catch (error) {
+    if (parsed.command === 'ui') {
+      return require('./ui').reply(parsed.options.subcommand || 'help', 'error', null, [error.message], 2);
+    }
     console.error(`错误: ${error.message}`);
     console.error(usage());
     return 2;
+  }
+  if (parsed.command === 'ui') {
+    if (parsed.options.subcommand === 'serve' && !parsed.options.help && !parsed.options.version) {
+      return require('./workbench/server').start(parsed.options);
+    }
+    return require('./ui').run(parsed.options, { packageRoot, version: metadata.version, findPython });
   }
   if (parsed.options.version || parsed.command === 'version') {
     console.log(metadata.version);
@@ -1229,7 +1278,7 @@ async function main(argv = process.argv.slice(2)) {
     if (parsed.command === 'handoff') return runHandoff(parsed.options);
     if (parsed.command === 'workspace') return runWorkspace(parsed.options);
     if (parsed.command === 'plan') return invoke('plan', { ...parsed.options, json: true, forwardAgent: true }).status || 0;
-    if (parsed.command === 'check') return invoke('check', parsed.options).status || 0;
+    if (parsed.command === 'check') return invoke('check', { ...parsed.options, forwardAgent: true }).status || 0;
     throw new Error(`unknown command: ${parsed.command}`);
   } catch (error) {
     console.error(`Harness CLI failed: ${error.message}`);

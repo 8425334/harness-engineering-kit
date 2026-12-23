@@ -89,6 +89,69 @@ test('lists agents without a subcommand', () => {
   assert.doesNotMatch(listed.stdout, /Usage:/);
 });
 
+test('UI reports a missing Python interpreter as machine-readable data', () => {
+  const unavailable = { env: { HARNESS_PYTHON: 'hek-test-missing-python' } };
+  const environment = run(['ui', 'environment'], unavailable);
+  assert.equal(environment.status, 0, environment.stderr);
+  assert.equal(JSON.parse(environment.stdout).data.python.ok, false);
+  const doctor = run(['ui', 'doctor', '--project-root', root], unavailable);
+  assert.equal(doctor.status, 2);
+  assert.match(JSON.parse(doctor.stdout).errors[0], /Python 3/);
+});
+
+test('UI keeps help, version and invalid arguments in the JSON contract', () => {
+  assert.ok(JSON.parse(run(['ui', '--help']).stdout).data.operations.includes('environment'));
+  assert.equal(JSON.parse(run(['ui', '--version']).stdout).operation, 'version');
+  const invalid = run(['ui', 'init-plan', '--tier=3']);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stderr, '');
+  const result = JSON.parse(invalid.stdout);
+  assert.equal(result.schema_version, 1);
+  assert.equal(result.operation, 'init-plan');
+  assert.equal(result.exit_code, 2);
+  assert.match(result.errors[0], /--tier must be 1 or 2/);
+});
+
+test('UI locates the OpenSpec launcher on a path containing spaces', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hek launcher '));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const windows = process.platform === 'win32';
+  const shim = path.join(directory, windows ? 'openspec.cmd' : 'openspec');
+  fs.writeFileSync(shim, windows ? '@echo 1.12.0\r\n' : '#!/bin/sh\necho 1.12.0\n', { mode: 0o755 });
+  const result = run(['ui', 'environment'], { env: { PATH: `${directory}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).data.openspec, { path: shim, version: '1.12.0', ok: true });
+});
+
+test('UI binds confirmation to the preview and keeps check reads separate from the receipt', (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-ui-项目 '));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(project, '.git'));
+  const args = ['--project-root', project, '--tier', '1', '--agent', 'workbuddy'];
+  const preview = run(['ui', 'init-plan', ...args]);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  const plan = JSON.parse(preview.stdout);
+  assert.equal(plan.status, 'preview');
+  assert.equal(plan.data.can_apply, true);
+  assert.equal(JSON.parse(run(['ui', 'init-apply', ...args]).stdout).status, 'confirmation-required');
+  fs.writeFileSync(path.join(project, 'AGENTS.md'), '# Existing instructions\n');
+  const stale = run(['ui', 'init-apply', ...args, '--plan-id', plan.data.plan_id]);
+  assert.equal(stale.status, 2, stale.stderr || stale.stdout);
+  assert.equal(JSON.parse(stale.stdout).status, 'plan-changed');
+  assert.equal(fs.existsSync(path.join(project, '.hek')), false);
+  const fresh = JSON.parse(run(['ui', 'init-plan', ...args]).stdout);
+  const applied = run(['ui', 'init-apply', ...args, '--plan-id', fresh.data.plan_id]);
+  assert.equal(applied.status, 2, applied.stderr || applied.stdout);
+  assert.equal(JSON.parse(applied.stdout).status, 'partially-applied');
+  const receipt = path.join(project, '.hek', 'state', 'onboarding.json');
+  const stored = fs.readFileSync(receipt, 'utf8');
+  const checked = run(['ui', 'check', '--project-root', project]);
+  const check = JSON.parse(checked.stdout).data.check;
+  assert.equal(check.status, 'failed');
+  assert.ok(check.failures.every((failure) => !/missing native root adapter: (CLAUDE|GEMINI)\.md/.test(failure)));
+  assert.equal(fs.readFileSync(receipt, 'utf8'), stored);
+});
+
 test('supports --option=value arguments', () => {
   const parsed = cliModule.parseArgs(['init', '--agent=claude', '--tier=1', '--prompt=hello world']);
   assert.equal(parsed.options.agent, 'claude');

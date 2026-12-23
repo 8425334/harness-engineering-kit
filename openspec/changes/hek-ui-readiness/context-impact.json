@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "analyzed_paths": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "bin/harness-engineering-kit.js",
+    "bin/local-init.js",
+    "bin/ui.js",
+    "bin/workbench/server.js",
+    "bin/workbench/index.html",
+    "bin/workbench/app.js",
+    "bin/workbench/style.css",
+    "tests/test_workbench.js",
+    "scripts/project_operation.py",
+    "scripts/ui_query.py",
+    "scripts/onboard.py",
+    "scripts/repair.py",
+    "scripts/workspace.py",
+    "scripts/workspace_ctl.py",
+    "scripts/openspec_common.py",
+    "scripts/check_phase.py",
+    "docs/hek-ui.md",
+    ".hek/context/ai.json",
+    ".hek/context/AI.md",
+    ".hek/context/scripts/AI.md"
+  ],
+  "signals": ["project-summary", "context-route", "responsibility", "contract"],
+  "ai_json": {
+    "required": true,
+    "paths": [".hek/context/ai.json"],
+    "reason": "本地客户端是新的仓库入口，需要在项目概要和关键词路由中可发现。"
+  },
+  "ai_md": {
+    "required": true,
+    "paths": [".hek/context/AI.md", ".hek/context/scripts/AI.md"],
+    "reason": "补充本地客户端的数据契约、查询脚本和计划与写入职责。"
+  }
+}

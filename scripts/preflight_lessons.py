@@ -10,6 +10,7 @@ from pathlib import Path
 
 from lessons_common import write_json_file
 from methodology_common import append_event, read_json, utc_now
+from openspec_common import change_project_root
 from retrieve_lessons import retrieve
 
 
@@ -30,10 +31,10 @@ def main() -> int:
         print(f"LESSON PREFLIGHT BLOCKED: {exc}")
         return 2
     project_root_value = record.get("project_root")
-    if not isinstance(project_root_value, str) or not project_root_value.strip():
-        print("LESSON PREFLIGHT BLOCKED: change record is missing project_root")
+    project_root = change_project_root(change_dir, project_root_value)
+    if project_root is None:
+        print("LESSON PREFLIGHT BLOCKED: project_root must identify the owning checkout")
         return 2
-    project_root = Path(project_root_value).resolve()
     result = retrieve(project_root, args.keyword, args.rule, args.path, args.scope)
     if result["errors"]:
         print("LESSON PREFLIGHT BLOCKED")

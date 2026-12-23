@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HEK 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true">H</span><div><strong>HEK</strong><small>工作台</small></div></div>
+    <nav aria-label="工作台导航">
+      <button type="button" data-view="projects" aria-current="page">仓库</button>
+      <button type="button" data-view="federation">联邦</button>
+      <button type="button" data-view="changes">变更治理</button>
+      <button type="button" data-view="environment">运行环境</button>
+    </nav>
+    <div class="sidebar-footer"><span class="online" aria-hidden="true"></span> 本机工作台 <small id="app-version"></small></div>
+  </aside>
+  <main>
+    <header class="page-header">
+      <div><p class="eyebrow" id="workspace-root">正在读取启动目录</p><h1 id="view-title">仓库</h1></div>
+      <button id="refresh" type="button" class="secondary">刷新数据</button>
+    </header>
+    <p id="notice" role="status" aria-live="polite">正在连接 HEK…</p>
+    <section id="projects" data-panel>
+      <div class="panel">
+        <div class="panel-header"><div><h2>添加外部项目</h2><p>输入本机 Git 仓库路径。轻量接入会在所选仓库创建 HEK 配置。</p></div></div>
+        <form class="panel-body" id="add-project-form">
+          <label for="external-path">Git 仓库根目录的绝对路径</label>
+          <div class="project-add-controls">
+            <input id="external-path" type="text" required spellcheck="false" autocomplete="off" placeholder="例如 D:\projects\my-repo">
+            <button type="submit" class="secondary" value="add-project">添加到列表</button>
+            <button type="submit" class="primary" value="add-and-onboard">添加并一键接入</button>
+          </div>
+        </form>
+      </div>
+      <div class="panel">
+        <div class="panel-header"><div><h2>仓库清单</h2><p id="project-count"></p></div></div>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col"><input id="select-all" type="checkbox" aria-label="选择所有仓库"></th><th scope="col">仓库</th><th scope="col">本地版本</th><th scope="col">项目版本</th><th scope="col">接入校验</th><th scope="col">操作</th></tr></thead>
+          <tbody id="project-list"></tbody>
+        </table></div>
+        <div id="unavailable-projects" class="panel-body" hidden></div>
+        <div id="quick-result" class="panel-body" aria-live="polite" hidden></div>
+      </div>
+      <div class="panel" id="maintenance">
+        <div class="panel-header"><div><h2>接入与维护</h2><p id="selection-count">请选择仓库</p></div></div>
+        <form id="operation-form">
+          <div class="form-grid">
+            <label>操作 <select id="operation" aria-label="操作"><option value="doctor">漂移诊断</option><option value="check">接入校验</option><option value="local">本地接入</option><option value="init">项目接入</option><option value="repair">修复</option><option value="uninstall">卸载</option><option value="receipts">查看回执</option><option value="handoff">Agent 交接提示</option></select></label>
+            <label>Agent <select id="agent"><option value="">自动识别</option></select></label>
+            <label id="tier-field" hidden>接入级别 <select id="tier"><option value="1">轻量</option><option value="2">完整</option></select></label>
+            <label id="workspace-field" hidden>共享工作区 ID <input id="workspace-id" placeholder="例如 platform"></label>
+          </div>
+          <label id="keep-field" class="inline" hidden><input id="keep-facts" type="checkbox" checked>保留项目事实</label>
+          <div id="identity-fields"></div>
+          <div class="actions">
+            <button id="run" type="submit" class="primary" disabled>运行诊断</button>
+            <button id="apply" type="button" class="primary" hidden>应用已确认的预览</button>
+            <button id="stop" type="button" class="secondary" hidden>停止后续任务</button>
+          </div>
+        </form>
+        <div id="operation-results" class="results" aria-live="polite"></div>
+      </div>
+    </section>
+    <section id="federation" class="panel" data-panel hidden>
+      <div class="panel-header"><div><h2>联邦契约图</h2><p id="federation-status"></p></div></div>
+      <div id="federation-data" class="panel-body"></div>
+    </section>
+    <section id="changes" class="panel" data-panel hidden>
+      <div class="panel-header"><h2>变更与门禁</h2></div>
+      <div class="panel-body">
+        <form id="change-form" class="form-grid">
+          <label>仓库 <select id="change-project"></select></label>
+          <label>变更 <select id="change-id"></select></label>
+          <label>门禁阶段 <select id="phase"><option>ARCHIVE</option><option>SYNC</option><option>REVIEW</option><option>EXECUTE</option><option>DESIGN</option><option>SPEC</option><option>EXPLORE</option></select></label>
+          <button class="primary" id="check-gate" disabled>检查门禁</button>
+        </form>
+        <div id="change-data" class="results"></div>
+      </div>
+    </section>
+    <section id="environment" class="panel" data-panel hidden>
+      <div class="panel-header"><h2>工具链与 Agent</h2></div>
+      <div id="environment-data" class="panel-body"></div>
+    </section>
+  </main>
+</body>
+</html>

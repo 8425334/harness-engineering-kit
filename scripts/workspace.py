@@ -653,17 +653,28 @@ def spec_files(change_dir: Path) -> list[Path]:
 def resolve_contract_version(unit_root: Path, publish: dict[str, Any]) -> str | None:
     source = str(publish.get("version_source", ""))
     scheme, _, argument = source.partition(":")
-    if scheme != "file":
+    if scheme not in VERSION_SOURCE_SCHEMES:
         return None
-    relative = normalize_unit_path(argument)
+    relative = normalize_unit_path(argument if scheme == "file" else publish.get("artifact"))
     if relative is None:
         return None
-    path = unit_root / relative
-    if not path.is_file():
-        return None
     try:
-        return path.read_text(encoding="utf-8").strip() or None
-    except (OSError, UnicodeError):
+        path = (unit_root / relative).resolve(strict=True)
+        if not path.is_relative_to(unit_root.resolve()) or not path.is_file():
+            return None
+        text = path.read_text(encoding="utf-8-sig")
+        if scheme == "file":
+            return text.strip() or None
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            value = parse_yaml(text)
+        for key in argument.split("."):
+            if not isinstance(value, dict):
+                return None
+            value = value.get(key)
+        return (value.strip() or None) if isinstance(value, str) else None
+    except (OSError, UnicodeError, YamlError, RuntimeError):
         return None
 
 

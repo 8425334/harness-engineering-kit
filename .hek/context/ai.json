@@ -2,13 +2,13 @@
   "schema_version": 1,
   "kind": "context-index",
   "project": "Harness Engineering Kit",
-  "summary": "Repository-native controls for AI-assisted software changes: onboarding, OpenSpec governance, fitness gates, lesson memory, and workspace federation.",
+  "summary": "Repository-native controls for AI-assisted software changes: onboarding, OpenSpec governance, fitness gates, lesson memory, workspace federation, and a local browser workbench.",
   "modules": [
     {
       "path": ".",
       "summary": "Kit root: installed layout, control-plane entrypoints, versioning, and the workspace federation model.",
       "context": ".hek/context/AI.md",
-      "read_when": ["harness-engineering-kit", "methodology", "workspace federation"]
+      "read_when": ["harness-engineering-kit", "methodology", "workspace federation", "hek ui", "一键接入", "外部项目"]
     },
     {
       "path": "scripts",

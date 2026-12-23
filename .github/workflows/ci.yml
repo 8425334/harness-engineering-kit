@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            node: 18
+            node: 20
           - os: ubuntu-latest
             node: 22
           - os: macos-latest
@@ -36,7 +36,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: npm install --global @fission-ai/openspec@1.12.0
       - run: npm test
+
+  minimum-cli-runtime:
+    name: Node 18 standalone CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - run: node --test --test-name-pattern="prints help and version|exposes the hek npm alias" tests/test_cli.js
 
   skill-lifecycle:
     name: Skill contract and lifecycle
@@ -49,4 +60,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: npm install --global @fission-ai/openspec@1.12.0
       - run: npm run test:skill
+
+  workbench-browser:
+    name: Local workbench in Chromium
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: npm install --global @fission-ai/openspec@1.12.0
+      - run: npm install --no-save --package-lock=false playwright-core@1.57.0
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:browser

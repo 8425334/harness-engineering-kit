@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "analyzed_paths": [
+    "scripts/workspace.py",
+    "scripts/workspace_guard.py",
+    "scripts/workspace_ctl.py",
+    "docs/spec/workspace-federation.zh.md",
+    ".hek/context/ai.json",
+    ".hek/context/AI.md",
+    ".hek/context/scripts/AI.md"
+  ],
+  "signals": ["project-summary", "context-route", "responsibility", "contract"],
+  "ai_json": {"required": true, "paths": [".hek/context/ai.json"], "reason": "上下文索引提供联邦关键词和控制脚本的入口。"},
+  "ai_md": {"required": true, "paths": [".hek/context/AI.md", ".hek/context/scripts/AI.md"], "reason": "文档说明仓库对联邦事实的归属以及发现和边界控制的职责。"}
+}

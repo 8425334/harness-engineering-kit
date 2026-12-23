@@ -191,6 +191,22 @@ class ProductionRecordTests(unittest.TestCase):
 
 
 class GateAndLifecycleTests(unittest.TestCase):
+    def test_phase_gate_checks_the_native_adapter_selected_at_onboarding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            change_dir = root / "openspec/changes/demo-1"
+            change_dir.mkdir(parents=True)
+            write_json(change_dir / "governance.json", {
+                "schema_version": 1, "change_id": "demo-1", "title": "t", "profile": "standard",
+                "risk": "medium", "skill": "engineering", "mode": "backend", "delivery_scope": "technical",
+                "project_root": ".", "owner": "o", "orchestration": orchestration_contract("demo-1"),
+            })
+            write_json(root / ".hek/state/onboarding.json", {"agent": "gemini"})
+            errors = check(change_dir, "SPEC")
+            self.assertEqual([error for error in errors if error.startswith("root context:")], [
+                "root context: missing native root adapter: GEMINI.md",
+            ])
+
     def test_change_id_must_match_directory_name(self) -> None:
         """L17: a hand-edited governance.json cannot carry a foreign change_id."""
         with tempfile.TemporaryDirectory() as directory:

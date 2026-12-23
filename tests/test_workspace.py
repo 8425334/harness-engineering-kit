@@ -57,6 +57,24 @@ class WorkspaceFixtureTests(unittest.TestCase):
         self.assertEqual(projection.diagnostics, [])
         self.assertEqual(projection.workspace_id, "coil-platform")
 
+    def test_projection_resolves_openapi_versions_in_json_and_yaml(self) -> None:
+        with fixture("pair-ok") as root:
+            provider = root / "backend-api"
+            identity = provider / workspace.IDENTITY_REL
+            content = identity.read_text(encoding="utf-8")
+            identity.write_text(content.replace("file:contracts/VERSION", "openapi:info.version"), encoding="utf-8")
+            artifact = provider / "contracts/openapi.yaml"
+            for document, expected in (
+                ('{"openapi":"3.1.0","info":{"version":"1.4.2"}}', "1.4.2"),
+                ('openapi: 3.1.0\ninfo:\n  title: API\n  version: "2.3.4"\npaths: {}\n', "2.3.4"),
+                ('{"openapi":"3.1.0","version":"3.1.0"}', None),
+            ):
+                with self.subTest(document=document):
+                    artifact.write_text(document, encoding="utf-8")
+                    projection = workspace.discover([root])
+                    contract = next(item for item in projection.contracts if item["contract"] == "backend-api-http")
+                    self.assertEqual(contract["version"], expected)
+
     def test_three_units_have_three_local_specs(self) -> None:
         with fixture("triple-ok") as root:
             projection = workspace.discover([root])

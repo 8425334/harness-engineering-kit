@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "actor": "Codex",
+  "at": "2026-12-23T11:43:22.326780+00:00",
+  "keywords": [
+    "hek ui"
+  ],
+  "rules": [],
+  "paths": [
+    "bin/workbench/server.js",
+    "bin/workbench/app.js"
+  ],
+  "scope": "fullstack",
+  "matched_lessons": [],
+  "actions": [
+    "No active matching lessons."
+  ]
+}

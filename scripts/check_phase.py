@@ -22,8 +22,9 @@ from check_root_context import validate as validate_root_context
 from check_execution import validate_execution
 from lessons_common import lesson_matches, load_failure_events, load_lessons, validate_lesson
 from methodology_common import contract_files, meaningful, read_json, relative_digests, sha256, spec_files
+from onboard import NATIVE_ROOT_FILES, agent_target, recorded_agent
 from requirement_reflection import validate as validate_requirement_reflection
-from openspec_common import validate_orchestration
+from openspec_common import change_project_root, relocated_project_path, validate_orchestration
 
 
 PHASES = ("EXPLORE", "SPEC", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE")
@@ -215,7 +216,9 @@ def validate_change_record(record: dict[str, Any], errors: list[str]) -> None:
     if not project_root.is_absolute() or not project_root.is_dir():
         errors.append("governance.json project_root must be an existing absolute directory")
         return
-    errors.extend(f"root context: {error}" for error in validate_root_context(project_root))
+    target = agent_target(recorded_agent(project_root))
+    context_files = (str(target["root_file"]),) if target else tuple(NATIVE_ROOT_FILES.values())
+    errors.extend(f"root context: {error}" for error in validate_root_context(project_root, context_files))
     errors.extend(f"agent policy: {error}" for error in validate_agent_policy(layout.policy_path(project_root)))
     errors.extend(f"profile: {error}" for error in validate_profile(layout.profile_path(project_root)))
     try:
@@ -750,23 +753,20 @@ def validate_sync_semantics(change_dir: Path, record: dict[str, Any], errors: li
             errors.append(f"sync canonical spec contains undeclared removed requirement: {name}")
 
 
-def validate_production_closure(record: dict[str, Any], errors: list[str]) -> None:
+def validate_production_closure(record: dict[str, Any], errors: list[str], declared_root: str) -> None:
     if record.get("delivery_scope") != "production":
         return
     production_record = record.get("production_record")
     if not production_record:
         errors.append("production delivery requires governance.json production_record")
         return
-    path = Path(str(production_record))
-    if not path.is_absolute():
-        errors.append("production_record must be an absolute path")
-        return
     record_root = Path(str(record.get("project_root", ""))).resolve()
     allowed_records = (record_root / layout.relative("production_changes")).resolve()
     try:
-        path.resolve().relative_to(allowed_records)
+        path = relocated_project_path(record_root, declared_root, str(production_record)).resolve()
+        path.relative_to(allowed_records)
     except ValueError:
-        errors.append(f"production_record escapes allowed directory: {path}")
+        errors.append(f"production_record escapes allowed directory: {production_record}")
         return
     try:
         production = read_json(path)
@@ -784,15 +784,12 @@ def validate_production_closure(record: dict[str, Any], errors: list[str]) -> No
     if not isinstance(events, list) or not events or not isinstance(events[-1], dict) or events[-1].get("to") != "CLOSED" or not events[-1].get("evidence"):
         errors.append("production closure requires a final CLOSED transition with evidence")
     audit_log = production.get("audit_log")
-    audit_path = Path(str(audit_log))
-    if not audit_path.is_absolute():
-        audit_path = Path(str(record.get("project_root"))) / audit_path
-    record_root = Path(str(record.get("project_root", ""))).resolve()
     allowed_audit = (record_root / layout.relative("production_audit")).resolve()
     try:
-        audit_path.resolve().relative_to(allowed_audit)
+        audit_path = relocated_project_path(record_root, declared_root, str(audit_log)).resolve()
+        audit_path.relative_to(allowed_audit)
     except ValueError:
-        errors.append(f"production audit log escapes allowed directory: {audit_path}")
+        errors.append(f"production audit log escapes allowed directory: {audit_log}")
         return
     try:
         audit_events = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -827,6 +824,11 @@ def check(change_dir: Path, phase: str) -> list[str]:
         return ["governance.json must be a valid JSON object"]
     if str(record.get("change_id", "")) != change_dir.name:
         errors.append(f"governance.json change_id must match the change directory name: {change_dir.name}")
+    declared_root = record.get("project_root")
+    project_root = change_project_root(change_dir, declared_root)
+    if project_root is None:
+        return [*errors, "governance.json project_root must identify the owning checkout"]
+    record["project_root"] = str(project_root)
     validate_change_record(record, errors)
     validate_event_store(change_dir, record, errors)
     validate_requirement(change_dir, errors)
@@ -866,7 +868,7 @@ def check(change_dir: Path, phase: str) -> list[str]:
         if archive:
             require_evidence_after(change_dir, archive, "sync-evidence.json", "archive-evidence.json", errors)
         validate_learning_closure(change_dir, errors)
-        validate_production_closure(record, errors)
+        validate_production_closure(record, errors, str(declared_root))
     return errors
 
 

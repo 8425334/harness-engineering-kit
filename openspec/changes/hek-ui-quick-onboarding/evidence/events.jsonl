@@ -1,0 +1,2 @@
+{"event": "skill.triggered", "change_id": "hek-ui-quick-onboarding", "skill": "engineering", "mode": "fullstack", "trigger": "explicit-selection", "phase": "EXPLORE", "actor": "harness-engineering-kit maintainers", "reason": null, "at": "2026-12-23T11:43:22.257458+00:00"}
+{"event": "lesson.preflight.completed", "change_id": "hek-ui-quick-onboarding", "skill": "engineering", "mode": "fullstack", "trigger": "explicit-selection", "matched_lessons": [], "actor": "Codex", "at": "2026-12-23T11:43:22.326780+00:00"}

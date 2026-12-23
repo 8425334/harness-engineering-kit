@@ -16,12 +16,16 @@ function resolveExistingPrefix(directory) {
   }
 }
 
-function localProjectDirectory(projectRoot) {
+function userDataDirectory() {
   const base = (process.platform === 'win32' ? process.env.LOCALAPPDATA : process.env.XDG_DATA_HOME)
     || path.join(os.homedir(), '.local', 'share');
+  return resolveExistingPrefix(path.resolve(base, 'hek'));
+}
+
+function localProjectDirectory(projectRoot) {
   const root = fs.realpathSync.native(projectRoot);
   const key = createHash('sha256').update(root).digest('hex');
-  const directory = resolveExistingPrefix(path.resolve(base, 'hek', 'projects', key));
+  const directory = resolveExistingPrefix(path.join(userDataDirectory(), 'projects', key));
   const relative = path.relative(root, directory);
   if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))) {
     throw new Error('本地配置必须位于仓库目录之外。');
@@ -33,7 +37,9 @@ function readLocalVersion(projectRoot) {
   try {
     const directory = localProjectDirectory(projectRoot);
     if (!fs.lstatSync(path.join(directory, 'AGENTS.md')).isFile()) return null;
-    const installed = JSON.parse(fs.readFileSync(path.join(directory, 'installation.json'), 'utf8'));
+    const state = path.join(directory, 'installation.json');
+    if (!fs.lstatSync(state).isFile()) return null;
+    const installed = JSON.parse(fs.readFileSync(state, 'utf8'));
     return typeof installed?.version === 'string' ? installed.version : null;
   } catch (error) {
     if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
@@ -41,7 +47,15 @@ function readLocalVersion(projectRoot) {
   }
 }
 
+function fileState(filename) {
+  const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
+  if (!stat) return 'absent';
+  if (!stat.isFile()) return `type:${stat.mode}`;
+  return createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
+}
+
 function planLocalInit(projectRoot, sourceRoot, agent) {
+  projectRoot = fs.realpathSync.native(projectRoot);
   const marker = fs.statSync(path.join(projectRoot, '.git'), { throwIfNoEntry: false });
   if (!marker?.isDirectory() && !marker?.isFile()) {
     throw new Error(`请选择 Git 仓库根目录：${projectRoot}`);
@@ -51,7 +65,8 @@ function planLocalInit(projectRoot, sourceRoot, agent) {
   const guidance = path.join(sourceRoot, 'core', 'harness-engineering.md');
   const template = path.join(sourceRoot, 'templates', 'local-agents.md');
   for (const file of [guidance, template]) fs.accessSync(file, fs.constants.R_OK);
-  return {
+  const plan = {
+    schema_version: 1,
     mode: 'local',
     read_only: true,
     project_root: projectRoot,
@@ -63,12 +78,21 @@ function planLocalInit(projectRoot, sourceRoot, agent) {
     source_version: version,
     agent: agent?.id || null,
   };
+  const files = [template, guidance, plan.entry, path.join(directory, 'installation.json')];
+  plan.plan_id = createHash('sha256').update(JSON.stringify([plan, files.map(fileState)])).digest('hex');
+  return plan;
 }
 
 function applyLocalInit(plan) {
   const directory = localProjectDirectory(plan.project_root);
   if (path.join(directory, 'AGENTS.md') !== plan.entry) {
     throw new Error('本地配置目录已变更，请重新运行 hek init。');
+  }
+  const current = planLocalInit(plan.project_root, plan.source_root, { id: plan.agent });
+  if (current.plan_id !== plan.plan_id) {
+    const error = new Error('本地接入计划已变更，请重新预览。');
+    error.code = 'plan.changed';
+    throw error;
   }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   let entryAction = 'created';
@@ -100,4 +124,4 @@ function localAgentPrompt(plan, prompt) {
   ].filter(Boolean).join(' ');
 }
 
-module.exports = { applyLocalInit, localAgentPrompt, planLocalInit, readLocalVersion };
+module.exports = { applyLocalInit, localAgentPrompt, planLocalInit, readLocalVersion, userDataDirectory };

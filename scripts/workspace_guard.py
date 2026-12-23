@@ -90,8 +90,9 @@ def _git(args: list[str], cwd: Path) -> tuple[int, str]:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=15,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return 127, ""
     return completed.returncode, (completed.stdout or "").strip()
 

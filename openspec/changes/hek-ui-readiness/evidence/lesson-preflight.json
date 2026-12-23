@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "actor": "Codex",
+  "at": "2026-12-23T11:24:40.795597+00:00",
+  "keywords": [
+    "hek ui"
+  ],
+  "rules": [],
+  "paths": [
+    "bin/ui.js",
+    "scripts/ui_query.py"
+  ],
+  "scope": "fullstack",
+  "matched_lessons": [],
+  "actions": [
+    "No active matching lessons."
+  ]
+}

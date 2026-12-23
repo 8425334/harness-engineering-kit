@@ -1,0 +1,29 @@
+{
+  "requirement_id": "hek-ui-quick-onboarding",
+  "source": "当前对话中用户明确请求一键接入和新增外部项目",
+  "summary": "在本地工作台首次一键接入项目，并支持登记启动目录之外的本机 Git 仓库。",
+  "scope": [
+    "bin/workbench",
+    "bin/ui.js",
+    "scripts/ui_query.py",
+    "tests",
+    "docs/hek-ui.md"
+  ],
+  "acceptance": [
+    "工作台可一键应用默认轻量计划并显示回执",
+    "可明确添加外部 Git 根目录并在重启后发现",
+    "未登记仓库和嵌套仓库不开放操作"
+  ],
+  "constraints": [
+    "仅本机同源会话",
+    "使用现有接入写入边界和回执",
+    "添加清单不自动写入仓库"
+  ],
+  "authority": "用户明确要求实现此功能。",
+  "schema_version": 1,
+  "status": "passed",
+  "outcome": "ready",
+  "actor": "Codex",
+  "at": "2026-12-23T11:47:09.234032+00:00",
+  "requirement_digest": "de91a92780c67c3f6b760991e1c003e36b62ad7e73c57a5982d512233bd448ac"
+}

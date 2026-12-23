@@ -49,6 +49,15 @@ FITNESS_LEDGER = layout.relative("fitness_ledger")
 FITNESS_SCRIPT = layout.fitness_script_rel()
 
 
+def directory_link(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        # A junction exercises the Windows reparse-point boundary without requiring Developer Mode.
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/j", str(link), str(target)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 PLACEHOLDER_VALUES = {
     "{{PROJECT_NAME}}": "test-project", "{{TEAM_OR_OWNER}}": "team",
     "{{LANGUAGE_OR_FRAMEWORK}}": "python", "{{FAST_TEST_COMMAND}}": "pytest -x",
@@ -87,7 +96,8 @@ def run_onboard(*arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve().parents[1] / "scripts" / "onboard.py"), *arguments],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
 
 
@@ -511,7 +521,7 @@ class OnboardTests(unittest.TestCase):
             # Symlink the directory holding the target, so the write must cross a
             # symlinked path component. Derive it from the target rather than
             # naming a directory, which differs between layouts.
-            (root / Path(VERSION_REL).parent).symlink_to(outside, target_is_directory=True)
+            directory_link(root / Path(VERSION_REL).parent, outside)
             sentinel = outside / "sentinel.txt"
             sentinel.write_text("keep\n", encoding="utf-8")
             actions = [onboard.Action("create", "VERSION", VERSION_REL, "test")]
@@ -570,6 +580,16 @@ class OnboardTests(unittest.TestCase):
             receipt = json.loads(completed.stdout)
             self.assertTrue(receipt["errors"])
             self.assertTrue(any("rolled back" in error for error in receipt["errors"]))
+
+    def test_concurrent_project_apply_is_blocked_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".git").mkdir()
+            with onboard.operation_lock(root):
+                result = run_onboard("--project-root", str(root), "--tier", "1", "--apply", "--json")
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("another HEK write", json.loads(result.stdout)["errors"][0])
+            self.assertFalse((root / ".hek").exists())
 
     def test_check_output_reports_the_outcome_not_a_plan(self) -> None:
         """M1: `check` prints its result instead of a misleading read-only plan."""
@@ -713,14 +733,14 @@ class OnboardTests(unittest.TestCase):
             apply_with_receipt(root, self.source, actions)
             sentinel = outside / "keep.txt"
             sentinel.write_text("keep\n", encoding="utf-8")
-            (root / ".agents/skills/engineering/link").symlink_to(outside, target_is_directory=True)
+            directory_link(root / ".agents/skills/engineering/link", outside)
             completed = run_onboard(
                 "--project-root", str(root), "--source-root", str(self.source),
                 "--uninstall", "--apply", "--json",
             )
             self.assertEqual(completed.returncode, 0, completed.stdout)
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep\n")
-            self.assertTrue((root / ".agents/skills/engineering/link").is_symlink())
+            self.assertTrue(onboard.is_path_link(root / ".agents/skills/engineering/link"))
 
     def test_uninstall_without_receipt_preserves_edited_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -797,7 +817,7 @@ class OnboardTests(unittest.TestCase):
             actions = onboard.source_actions(self.source, root, 1, "fresh", "codex")
             apply_with_receipt(root, self.source, actions)
             (root / ".agents").rename(root / ".agents.installed")
-            (root / ".agents").symlink_to(outside, target_is_directory=True)
+            directory_link(root / ".agents", outside)
             sentinel = outside / "keep.txt"
             sentinel.write_text("keep\n", encoding="utf-8")
             completed = run_onboard(
@@ -806,7 +826,7 @@ class OnboardTests(unittest.TestCase):
             )
             self.assertEqual(completed.returncode, 0, completed.stdout)
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep\n")
-            self.assertTrue((root / ".agents").is_symlink())
+            self.assertTrue(onboard.is_path_link(root / ".agents"))
             self.assertTrue((root / ".agents.installed/skills/engineering/SKILL.md").is_file())
             self.assertFalse((root / CORE).exists())
 

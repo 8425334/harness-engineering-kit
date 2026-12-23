@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "status": "approved",
+  "actor": "Requesting maintainer",
+  "at": "2026-12-23T11:25:53.990063+00:00",
+  "source": "Codex conversation",
+  "approval_id": "request_user_input_async:call_8fda91bf41294ed083d5dff45d04f13a:0",
+  "artifacts": {
+    "requirement-reflection.json": "38970f8d6e22b75827380f7c1c335e23b16e5375f8751f1b116c0a1dcabdc796",
+    "context-pack.md": "8b4489eb7f658aff28d01030c87d9bed841b7de107652dc81ebe3d84cd31ffc6",
+    "impact-analysis.md": "c6b3bd69ebe94f31cf01b2d6384ecf8ccb2fb6360e3d8ebdb62df5886da0c15a",
+    "context-impact.json": "1b807b1250bf42930d9d672e6ac366d67b5e6fc206998501e6b7dd03f0ef0d84",
+    "proposal.md": "b73fac5260b93963d54e027c5ba96247810182cafabd9bc6d25ee419901b4ced",
+    "specs\\hek-ui-readiness\\spec.md": "500a60e50f9e81c935f0a22274812a5c73cf7c6c12eb4010512fe794c4a74228",
+    "design.md": "24f8dad4281f9a9409b0c861751dfb93158624917c46f355e6fe43ed2602235f",
+    "tasks.md": "e2550c53f35fbaaa78da46a1330ef4b807e761418a2d517f896e53855e94f56e"
+  }
+}

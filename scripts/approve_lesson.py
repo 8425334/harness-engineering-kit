@@ -16,6 +16,7 @@ from lessons_common import (
     write_json_file,
 )
 from methodology_common import append_event, file_lock, read_json, sha256, utc_now
+from openspec_common import change_project_root
 
 
 def main() -> int:
@@ -44,11 +45,10 @@ def main() -> int:
     missing_events = [item for item in candidate.get("source_events", []) if item not in event_ids]
     if missing_events:
         errors.append(f"lesson candidate references missing failure events: {missing_events}")
-    project_root = Path(str(record.get("project_root", ""))).resolve()
-    try:
-        change_dir.relative_to(project_root)
-    except ValueError:
-        errors.append("change record project_root does not contain the change workspace")
+    project_root = change_project_root(change_dir, record.get("project_root"))
+    if project_root is None:
+        print("LESSON APPROVAL BLOCKED: change record project_root does not contain the change workspace")
+        return 2
     destination = resolve_lessons_dir(project_root) / f"{candidate.get('lesson_id')}.json"
     if destination.exists():
         errors.append(f"lesson already exists: {destination}")

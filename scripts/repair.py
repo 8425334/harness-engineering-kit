@@ -25,11 +25,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 try:
     from . import layout
+    from .methodology_common import write_json
+    from .project_operation import operation_lock, plan_id
     from .onboard import (
         AGENT_TARGETS,
         OPENSPEC_SKILL_ROOTS,
@@ -42,6 +46,7 @@ try:
         content_drift,
         detect_status,
         drift_examples,
+        ensure_safe_target,
         load_receipt,
         project_root,
         read_kit_identity,
@@ -52,6 +57,8 @@ try:
     from .versioning import classify_versions, read_version, source_fingerprint
 except ImportError:  # pragma: no cover - direct script execution
     import layout
+    from methodology_common import write_json
+    from project_operation import operation_lock, plan_id
     from onboard import (
         AGENT_TARGETS,
         OPENSPEC_SKILL_ROOTS,
@@ -64,6 +71,7 @@ except ImportError:  # pragma: no cover - direct script execution
         content_drift,
         detect_status,
         drift_examples,
+        ensure_safe_target,
         load_receipt,
         project_root,
         read_kit_identity,
@@ -89,6 +97,7 @@ USER_SKILL_ROOTS = {
 }
 MIN_PYTHON = (3, 9)
 MIN_NODE = 18
+MIN_OPENSPEC = (1, 12, 0)
 MAX_EXAMPLES = 12
 BLOCKING_SEVERITIES = ("repairable", "manual")
 
@@ -106,6 +115,8 @@ def _version_tuple(text: str) -> tuple[int, int, int] | None:
 
 def probe_python() -> dict[str, object]:
     candidates = [["python3"], ["python"], ["py", "-3"]] if os.name == "nt" else [["python3"], ["python"]]
+    if os.environ.get("HARNESS_PYTHON"):
+        candidates = [[os.environ["HARNESS_PYTHON"]]]
     entrypoint: dict[str, object] | None = None
     for candidate in candidates:
         executable = shutil.which(candidate[0])
@@ -116,9 +127,12 @@ def probe_python() -> dict[str, object]:
                 [executable, *candidate[1:], "--version"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
                 check=False,
             )
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             continue
         version = _version_tuple(f"{completed.stdout}\n{completed.stderr}")
         if version and version >= MIN_PYTHON:
@@ -145,8 +159,8 @@ def probe_node() -> dict[str, object]:
     if not executable:
         return {"command": None, "version": None, "minimum": str(MIN_NODE), "ok": False}
     try:
-        completed = subprocess.run([executable, "--version"], capture_output=True, text=True, check=False)
-    except OSError:
+        completed = subprocess.run([executable, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
         return {"command": "node", "version": None, "minimum": str(MIN_NODE), "ok": False}
     version = _version_tuple(completed.stdout or completed.stderr)
     return {
@@ -162,14 +176,14 @@ def probe_openspec() -> dict[str, object]:
     if not executable:
         return {"command": None, "version": None, "ok": False}
     try:
-        completed = subprocess.run([executable, "--version"], capture_output=True, text=True, check=False)
-    except OSError:
+        completed = subprocess.run([executable, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
         return {"command": "openspec", "version": None, "ok": False}
     version = _version_tuple(completed.stdout or completed.stderr)
     return {
         "command": "openspec",
         "version": ".".join(str(part) for part in version) if version else None,
-        "ok": completed.returncode == 0,
+        "ok": completed.returncode == 0 and bool(version and version >= MIN_OPENSPEC),
     }
 
 
@@ -347,10 +361,11 @@ def diagnose(root: Path, source: Path, agent: str | None, tier: int) -> dict[str
         )
     openspec = environment["openspec"]
 
+    onboarding_receipt = load_receipt(root) or {}
     installed = (
         layout.path("version", root).is_file()
         or layout.path("scripts", root).is_dir()
-        or load_receipt(root) is not None
+        or bool(onboarding_receipt)
     )
     source_version = read_version(source / "VERSION")
     installed_version = read_version(layout.path("version", root))
@@ -361,6 +376,7 @@ def diagnose(root: Path, source: Path, agent: str | None, tier: int) -> dict[str
 
     result: dict[str, object] = {
         "project_root": str(root),
+        "onboarding_check": onboarding_receipt.get("check", {"status": "unknown", "failures": []}),
         "source_root": str(source),
         "agent": agent or "all",
         "tier": tier,
@@ -571,7 +587,7 @@ def diagnose(root: Path, source: Path, agent: str | None, tier: int) -> dict[str
                         "skill",
                         "manual",
                         ", ".join(missing),
-                        remedy="Install the OpenSpec CLI (npm install -g openspec), then rerun `hek repair`.",
+                        remedy="Install the supported CLI (npm install -g @fission-ai/openspec@1.12.0), then rerun `hek repair`.",
                     )
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
@@ -640,7 +656,10 @@ def deserialize(payload: dict[str, object]) -> Action:
     )
 
 
-def apply_repairs(root: Path, source: Path, actions: list[Action]) -> list[dict[str, object]]:
+def apply_repairs(
+    root: Path, source: Path, actions: list[Action], *,
+    progress: Callable[[list[dict[str, object]]], None] | None = None,
+) -> list[dict[str, object]]:
     """Apply repairs one operation at a time so one failure cannot roll back all."""
 
     results: list[dict[str, object]] = []
@@ -651,9 +670,11 @@ def apply_repairs(root: Path, source: Path, actions: list[Action]) -> list[dict[
             results.append(
                 {"kind": action.kind, "target": action.target, "result": "failed", "error": str(exc)}
             )
-            continue
-        for entry in outcome:
-            results.append({"kind": action.kind, **entry})
+        else:
+            for entry in outcome:
+                results.append({"kind": action.kind, **entry})
+        if progress is not None:
+            progress(results)
     return results
 
 
@@ -674,7 +695,19 @@ def status_label(payload: dict[str, object], applied: bool) -> str:
 
 
 def run(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
-    root = project_root(args.project_root)
+    try:
+        root = project_root(args.project_root)
+        if args.apply and not (root / ".git").exists():
+            raise OSError(f"target is not a Git repository: {root}")
+        with operation_lock(root) if args.apply else nullcontext():
+            return run_repair(args, root)
+    except (OSError, ValueError) as exc:
+        return 2, {"schema_version": 1, "status": "error", "error_code": "operation.error", "errors": [str(exc)]}
+    except KeyboardInterrupt:
+        return 130, {"schema_version": 1, "status": "cancelled", "errors": ["Read the repository and repair receipt before retrying."]}
+
+
+def run_repair(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, object]]:
     source, error = resolve_source(args.source_root, root)
     if error or source is None:
         return 2, {"schema_version": 1, "mode": "diagnose", "status": "error", "errors": [error]}
@@ -684,21 +717,47 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
     payload["schema_version"] = 1
     payload["mode"] = "diagnose"
     payload["read_only"] = True
+    actions = [deserialize(entry) for entry in payload.get("repairs") or []]
+    targets = {REPAIR_RECEIPT: False}
+    for action in actions:
+        if action.kind == "openspec-init":
+            for tool in action.target.split(","):
+                skill_root = OPENSPEC_SKILL_ROOTS.get(tool.strip())
+                if skill_root:
+                    targets.update({f"{skill_root}/{skill}": True for skill in REQUIRED_OPENSPEC_SKILLS})
+        else:
+            targets[action.target] = action.kind == "sync-tree"
+    payload["plan_id"] = plan_id(root, payload, targets=targets)
     payload["generated_at"] = datetime.now(timezone.utc).isoformat()
 
     if not args.apply:
         payload["status"] = status_label(payload, applied=False)
         return (2 if blocking(payload["findings"]) else 0), payload
 
+    expected_plan = getattr(args, "plan_id", None)
+    if expected_plan and expected_plan != payload["plan_id"]:
+        payload.update(status="blocked", error_code="plan.changed", errors=["Repair plan changed. Preview it again."])
+        return 2, payload
     if payload.get("blocked"):
         payload["mode"] = "apply"
         payload["status"] = "needs-attention"
         return 2, payload
 
-    actions = [deserialize(entry) for entry in payload.get("repairs") or []]
+    receipt = root / REPAIR_RECEIPT
+    ensure_safe_target(root, receipt)
     payload["mode"] = "apply"
     payload["read_only"] = False
-    payload["results"] = apply_repairs(root, source, actions)
+
+    def save_progress(results: list[dict[str, object]]) -> None:
+        payload["results"] = results
+        if layout.path("control_plane", root).is_dir():
+            write_json(receipt, {**payload, "status": "applying"})
+
+    try:
+        payload["results"] = apply_repairs(root, source, actions, progress=save_progress)
+    except OSError as exc:
+        payload.update(status="partially-repaired", errors=[f"Could not save repair progress: {exc}"])
+        return 2, payload
     if layout.path("control_plane", root).is_dir():
         verification = diagnose(root, source, agent, tier)
         payload["verification"] = {
@@ -712,14 +771,14 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
         for field in ("source_fingerprint", "installed_fingerprint", "identity_relation"):
             if field in verification:
                 payload[field] = verification[field]
-    payload["status"] = status_label(payload, applied=True)
+    failed = any(entry.get("result") == "failed" for entry in payload["results"])
+    payload["status"] = "partially-repaired" if failed else status_label(payload, applied=True)
     if layout.path("control_plane", root).is_dir():
-        receipt = root / REPAIR_RECEIPT
         try:
-            receipt.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            write_json(receipt, payload)
         except (OSError, UnicodeError):
             payload.setdefault("errors", []).append(f"could not write {REPAIR_RECEIPT}")  # type: ignore[union-attr]
-    return (2 if blocking(payload["findings"]) else 0), payload
+    return (2 if failed or payload.get("errors") or blocking(payload["findings"]) else 0), payload
 
 
 def print_summary(payload: dict[str, object]) -> None:
@@ -777,6 +836,7 @@ def main() -> int:
     parser.add_argument("--source-root", "--source", dest="source_root", type=Path, help="Harness kit checkout; defaults to the path recorded by onboarding")
     parser.add_argument("--agent", choices=tuple(AGENT_TARGETS), help="Agent whose project-local Skill is repaired; defaults to the onboarding receipt")
     parser.add_argument("--tier", type=int, choices=(1, 2), help="Canonical resource scope; defaults to the installed tier")
+    parser.add_argument("--plan-id", help="Require the previewed repair plan before applying")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diagnose", action="store_true", help="print the read-only repair plan (default)")
     mode.add_argument("--apply", action="store_true", help="apply the repair plan instead of printing it read-only")

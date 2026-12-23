@@ -1,0 +1,31 @@
+{
+  "requirement_id": "hek-ui-readiness",
+  "source": "用户要求及上一轮 HEK UI 仓库审查",
+  "summary": "将 HEK UI 的需求落盘，并修复本地客户端底层与现有发布验证链路的缺口。",
+  "scope": [
+    "bin",
+    "scripts",
+    "tests",
+    ".github/workflows",
+    "docs/hek-ui.md",
+    "openspec/changes/hek-ui-readiness"
+  ],
+  "acceptance": [
+    "OpenSpec 需求和设计能够通过结构校验",
+    "机器接口能够处理缺失依赖、过期计划和安装后门禁阻断",
+    "跨仓库身份和版本固定能够通过确定性校验",
+    "真实 Windows 环境通过完整 CLI、Python 与 OpenSpec 集成测试"
+  ],
+  "constraints": [
+    "项目事实及治理证据继续保存在各自仓库",
+    "沿用 OpenSpec 的变更进度与 HEK 的治理门禁",
+    "正式图形发行按所选客户端外壳与目标平台验收"
+  ],
+  "authority": "当前对话中用户明确要求先记录需求并解决检查发现的问题",
+  "schema_version": 1,
+  "status": "passed",
+  "outcome": "ready",
+  "actor": "Codex",
+  "at": "2026-12-23T10:29:59.747407+00:00",
+  "requirement_digest": "d1a096ecdf7d06af0250818d24323482da8ce089481c7acac4dc22dfb90d970f"
+}

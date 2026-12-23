@@ -94,9 +94,7 @@ def _print_diagnostics(diagnostics) -> None:
 
 def cmd_discover(args: argparse.Namespace) -> int:
     projection = discover(_roots(args.root), args.depth)
-    if args.refresh:
-        _write_cache(projection)
-    else:
+    if not args.read_only:
         _write_cache(projection)
     if args.as_json:
         _print_json(projection.as_dict())
@@ -512,21 +510,32 @@ def cmd_pin(args: argparse.Namespace) -> int:
     roots = _roots(args.root)
     projection = discover(roots, args.depth)
     versions = sorted({unit.kit_version for unit in projection.units if unit.kit_version})
-    if len(versions) > 1:
-        print(f"WORKSPACE PIN BLOCKED: .hek/VERSION differs: {', '.join(versions)}", file=sys.stderr)
-        return 2
-    requested = args.version or (versions[0] if versions else None)
+    requested = args.version or (versions[0] if len(versions) == 1 else None)
     payload = {
         "schema_version": 1,
         "kind": "workspace-kit-pin",
         "version": requested,
         "units": [{"unit_id": unit.unit_id, "kit_version": unit.kit_version} for unit in projection.units],
     }
+    if (not requested or not projection.units or has_blocked(projection.diagnostics)
+            or any(unit.kit_version != requested for unit in projection.units)):
+        payload.update(status="blocked", errors=["The requested Kit version must match every participating unit."],
+                       diagnostics=[item.as_dict() for item in projection.diagnostics])
+        if args.as_json:
+            _print_json(payload)
+        else:
+            print(f"WORKSPACE PIN BLOCKED: expected {requested}, installed {', '.join(versions) or 'none'}", file=sys.stderr)
+        return 2
     harness = locate_harness_root(Path.cwd())
     if harness is not None:
-        state = harness / ".hek/state"
-        state.mkdir(parents=True, exist_ok=True)
-        (state / "kit-pin.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        from methodology_common import write_json
+        from onboard import ensure_safe_target
+        from project_operation import operation_lock
+
+        with operation_lock(harness):
+            target = harness / ".hek/state/kit-pin.json"
+            ensure_safe_target(harness, target)
+            write_json(target, payload)
     if args.as_json:
         _print_json(payload)
     else:
@@ -636,7 +645,9 @@ def _parse(argv: list[str]) -> argparse.Namespace:
 
     discover_parser = subparsers.add_parser("discover", help="Aggregate the workspace projection")
     _common(discover_parser)
-    discover_parser.add_argument("--refresh", action="store_true", help="Force a cache rebuild")
+    cache_mode = discover_parser.add_mutually_exclusive_group()
+    cache_mode.add_argument("--refresh", action="store_true", help="Force a cache rebuild")
+    cache_mode.add_argument("--read-only", action="store_true", help="Return the projection without writing a cache")
     discover_parser.set_defaults(handler=cmd_discover)
 
     verify_parser = subparsers.add_parser("verify", help="Validate the federation invariants")

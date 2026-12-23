@@ -31,9 +31,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "test:node": "node --test tests/test_cli.js tests/test_package.js tests/test_workspace_cli.js",
-    "test:python": "python3 -m unittest discover -s tests -p \"test_*.py\"",
-    "test:skill": "python3 scripts/verify_skill.py engineering --source-only && python3 scripts/smoke_test_skills.py",
+    "test:node": "node --test tests/test_cli.js tests/test_package.js tests/test_workspace_cli.js tests/test_workbench.js",
+    "test:python": "node tests/run_python.js unit",
+    "test:skill": "node tests/run_python.js skill",
+    "test:browser": "node --test tests/test_workbench_browser.js",
     "test": "npm run test:node && npm run test:python",
     "verify": "npm test && npm run test:skill"
   }

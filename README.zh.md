@@ -69,6 +69,8 @@ Self-Refine 是草稿和实现质量的可选或按 Profile 要求启用的内�
 
 ## CLI 接入
 
+执行 `hek ui serve` 启动本地浏览器工作台。`hek ui` 同时提供版本化 JSON 接口，详见 [HEK UI 本地工作台](docs/hek-ui.md)。
+
 ### 独立 CLI（`hek`）
 
 本仓库也提供一个不依赖第三方 Node 包的独立入口。不需要发布到 npm，可直接通过 `npx` 从 GitHub 或本地目录运行：

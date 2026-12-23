@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "analyzed_paths": ["bin/workbench/server.js", "bin/workbench/app.js", "bin/workbench/index.html", "bin/ui.js", "scripts/ui_query.py", "docs/hek-ui.md", ".hek/context/AI.md", ".hek/context/ai.json"],
+  "signals": ["context-route", "responsibility"],
+  "ai_json": {"required": true, "paths": [".hek/context/ai.json"], "reason": "补充一键接入与外部项目的上下文路由。"},
+  "ai_md": {"required": true, "paths": [".hek/context/AI.md"], "reason": "描述工作台可操作的 Git 路径和项目接入行为。"}
+}
