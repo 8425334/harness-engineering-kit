@@ -1,0 +1,1 @@
+{"event": "skill.triggered", "change_id": "fix-multi-repo-init", "skill": "engineering", "mode": "fullstack", "trigger": "explicit-selection", "phase": "EXPLORE", "actor": "harness-engineering-kit maintainers", "reason": null, "at": "2026-12-23T14:26:47.724703+00:00"}

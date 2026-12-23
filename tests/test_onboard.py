@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -536,6 +538,66 @@ class OnboardTests(unittest.TestCase):
         action = onboard.Action("create", "missing.txt", "missing.txt", "test")
         errors = onboard.validate_action_sources(self.source, [action])
         self.assertTrue(any("missing.txt" in error for error in errors))
+
+    def test_docs_sdd_marker_alone_does_not_make_a_legacy_install(self) -> None:
+        """A pre-existing docs/sdd directory without HEK evidence is a fresh project."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "project"
+            (root / ".git").mkdir(parents=True)
+            (root / "docs" / "sdd").mkdir(parents=True)
+            completed = subprocess.run(
+                [
+                    sys.executable, str(REPO / "scripts" / "onboard.py"),
+                    "--project-root", str(root), "--source-root", str(REPO),
+                    "--plan", "--json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        plan = json.loads(completed.stdout)
+        self.assertEqual(plan["status"], "fresh")
+        self.assertEqual(plan["version_relation"], "fresh")
+        self.assertFalse(plan.get("blocked"))
+        self.assertIn("docs/sdd", plan["legacy_markers"])
+        self.assertTrue(any(action["target"] == "docs/sdd" for action in plan["actions"]))
+
+    def test_plan_warns_when_openspec_cli_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "project"
+            (root / ".git").mkdir(parents=True)
+            output = io.StringIO()
+            with patch.object(sys, "argv", [
+                "onboard.py", "--project-root", str(root), "--source-root", str(REPO),
+                "--tier", "2", "--plan", "--json",
+            ]), patch.object(sys, "path", [str(REPO / "scripts"), *sys.path]), \
+                    patch.object(onboard, "openspec_available", return_value=False), redirect_stdout(output):
+                status = onboard.main()
+        self.assertEqual(status, 0)
+        payload = json.loads(output.getvalue())
+        warnings = [warning for warning in payload["warnings"] if warning["code"] == "openspec.missing"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("npm install -g @fission-ai/openspec@1.12.0", warnings[0]["message"])
+
+    def test_apply_blocks_before_writing_when_openspec_cli_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "project"
+            (root / ".git").mkdir(parents=True)
+            output = io.StringIO()
+            with patch.object(sys, "argv", [
+                "onboard.py", "--project-root", str(root), "--source-root", str(REPO),
+                "--tier", "2", "--apply", "--json",
+            ]), patch.object(sys, "path", [str(REPO / "scripts"), *sys.path]), \
+                    patch.object(onboard, "openspec_available", return_value=False), redirect_stdout(output):
+                status = onboard.main()
+            self.assertEqual(status, 2)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(payload["error_code"], "openspec.missing")
+            self.assertIn("npm install -g @fission-ai/openspec@1.12.0", payload["errors"][0])
+            self.assertFalse((root / ".hek").exists())
+            self.assertFalse((root / "AGENTS.md").exists())
 
     def test_kit_dev_scripts_are_not_installed(self) -> None:
         """M6: smoke_test_skills.py only works inside a kit checkout."""

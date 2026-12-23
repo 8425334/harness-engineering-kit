@@ -98,9 +98,24 @@ hek init
 
 `npx` 方式不会持久安装命令；若不想全局安装，每次使用完整的 `npx --package ... hek init` 命令即可。
 
-在多个 Git 仓库的共同上级目录运行 `hek init`，会列出直接子仓库及已安装版本，并默认全选。用方向键移动、空格切换勾选、A 全选或清空，按 Enter 后继续。选择 Codex 等 CLI Agent 时，每个仓库会依次打开自己的会话。
+在多个 Git 仓库的共同上级目录运行 `hek init`，会列出直接子仓库及已安装版本，并默认全选。用方向键移动、空格切换勾选、A 全选或清空，按 Enter 后继续。该流程会一并初始化根目录与子目录：为每个选中子仓库生成身份草稿并接入 HEK 控制面，同时在父目录生成路由文档 `AI.md` 与所选 Agent 的原生入口（如 `CLAUDE.md`）；未指定 `--unit-id` 时按目录名推导单元 ID，按 `pom.xml` / `package.json` 推导类型，共享 `--workspace-id` 默认取工作区目录名。选择 Codex 等 CLI Agent 时，每个仓库会依次打开自己的会话。
 
-自动化可以用 `hek init --all --yes` 为全部直接子仓库安装 HEK 控制面。搭配 `--json` 可获取每个仓库的计划或回执以及退出码。
+自动化可以用 `hek init --all --yes` 为全部直接子仓库安装 HEK 控制面，并在同一次运行中生成工作区根路由文档。搭配 `--json` 可获取每个仓库的计划或回执、`workspace_root` 与 `routing` 结果以及退出码；已存在的非 HEK 托管根路由文件默认保留，需加 `--force` 才覆盖。
+
+多仓初始化可同时为各仓草拟工作区联邦身份：用 `<仓库目录>=<值>` 重复指定 `--unit-id`（必填逐仓映射），`--unit-kind` 与 `--repo-url` 也支持同样的逐仓映射，`--workspace-id` 由所有仓共享并默认取工作区目录名：
+
+```bash
+hek init --all --workspace-id vgoods \
+  --unit-id rpa-runner=rpa-runner \
+  --unit-id v-goods-backend-ui=v-goods-backend-ui \
+  --unit-id v-goods-project=v-goods-project \
+  --unit-kind rpa-runner=frontend \
+  --unit-kind v-goods-backend-ui=frontend \
+  --unit-kind v-goods-project=backend \
+  --yes
+```
+
+单仓仍使用 `--unit-id <id>`。`apply` 前会预检 OpenSpec CLI；缺失时计划给出 `openspec.missing` 警告，写入前停止并提示安装 `@fission-ai/openspec@1.12.0`。直接指向工作区根目录的 `--project-root` 会在计划阶段被拒绝，需改用 `--all` 或逐个 `--project-root <unit>`。
 
 支持 `Claude Code`、`Codex`、`OpenCode`、`Cursor` 和 `Gemini CLI`；`WorkBuddy`、`Trae Work` 通过手动 handoff 接入，因为它们没有稳定的公开 CLI 契约。也可以显式指定 Agent 或用于 CI：
 
@@ -133,9 +148,12 @@ npx --yes --package github:8425334/harness-engineering-kit hek workspace exec ba
 npx --yes --package github:8425334/harness-engineering-kit hek workspace compat --contract backend-api-http --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace graph --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace status --root .. --json
+npx --yes --package github:8425334/harness-engineering-kit hek workspace route --root .. --agent claude --json
 ```
 
 `discover` 与 `verify` 以 JSON 输出 unit、契约边和诊断，blocked 时退出码为 2；`status` 回答哪个 unit 未接入、哪个 consumer 的声明范围已不接受 provider 发布的版本。`guard` 只依据 Git 事实判定写入目标是否属于当前会话，嵌套仓或平级兄弟仓会在任何代码写入前被阻断。工程级嵌套不再支持；拆分迁移可使用一次性、带截止时间的豁免，但 `verify` 在结构真正拆分前始终报 blocked。每个参与 unit 各自持有一个 OpenSpec change 和 spec——A、B、C 三个工程参与时存在三份通过 `governance.json.workspace.related_changes` 关联的本地 spec，workspace 根永不持有 spec。详见[工作区联邦](core/workspace-federation.md)。
+
+工作区根路由文档可由 `hek workspace route` 生成：默认写入 `AI.md`、`CLAUDE.md`、`AGENTS.md`、`GEMINI.md`，`--agent claude` 等只生成所选适配器，未加 `--write` 时仅预览。生成文件带 `hek-workspace-routing: managed` 标记；不带标记的现有文件不会被覆盖，除非显式传入 `--force`。工作区根只保存路由文档，不创建 `.hek/`、`openspec/` 或 `specs/`。
 
 `guard --stdin` 是同一门禁的宿主 hook 入口：从 stdin 读取工具调用负载（例如 `{"tool_input":{"file_path":"src/app.ts"}}`），当目标嵌套在别的 unit 内或属于其他 unit 时以退出码 2 拒绝调用；无法识别的负载记为信息项而不是违规，避免陌生的 hook 运行时阻断所有写入。
 

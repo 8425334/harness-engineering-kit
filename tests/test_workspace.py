@@ -586,6 +586,30 @@ class OnboardIdentityTests(unittest.TestCase):
         self.assertNotEqual(probe.returncode, 0)
         self.assertIn("WorkspaceRootError", probe.stderr)
 
+    def test_explicit_project_root_refuses_a_workspace_container(self) -> None:
+        """An explicit --project-root must not produce a fake fresh plan for a container."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "workspace"
+            for name in ("unit-a", "unit-b"):
+                (root / name / ".git").mkdir(parents=True)
+            with self.assertRaises(onboard.WorkspaceRootError):
+                onboard.project_root(root)
+            probe = subprocess.run(
+                [
+                    sys.executable, str(REPO / "scripts" / "onboard.py"),
+                    "--project-root", str(root), "--source-root", str(REPO),
+                    "--plan", "--json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        self.assertEqual(probe.returncode, 2)
+        payload = json.loads(probe.stdout)
+        self.assertEqual(payload["error_code"], "workspace.root")
+        self.assertIn("multiple Git units", payload["errors"][0])
+
 
 @unittest.skipUnless(GIT, "git is required to materialize workspace fixtures")
 class NestingDetectionTests(unittest.TestCase):

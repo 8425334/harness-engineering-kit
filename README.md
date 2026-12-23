@@ -109,9 +109,24 @@ hek init
 
 The `npx` form is intentionally ephemeral; without a global install, use the full `npx --package ... hek init` command each time.
 
-Run `hek init` from a directory containing multiple Git repositories to see the direct child repositories and their installed versions. All are selected by default. Use the arrow keys to move, Space to toggle a repository, A to select or clear all, and Enter to continue. CLI agents open a separate session for each repository in order.
+Run `hek init` from a directory containing multiple Git repositories to see the direct child repositories and their installed versions. All are selected by default. Use the arrow keys to move, Space to toggle a repository, A to select or clear all, and Enter to continue. The flow initializes the workspace root and child repositories together: every selected child gets a persisted identity draft and HEK control plane, and the parent gets routing documents (`AI.md` plus the selected Agent's native entry such as `CLAUDE.md`). Without `--unit-id`, unit ids derive from repository directory names, kinds derive from `pom.xml` / `package.json`, and the shared `--workspace-id` defaults to the workspace directory name. CLI agents open a separate session for each repository in order.
 
-Use `hek init --all --yes` to install the repository control plane for all direct child repositories in automation. Add `--json` for per-repository plans or receipts and exit codes.
+Use `hek init --all --yes` to install the repository control plane for all direct child repositories and generate the workspace-root routing documents in the same run. Add `--json` for per-repository plans or receipts plus `workspace_root` and `routing` results and exit codes; existing root routing files not managed by HEK are preserved unless `--force` is passed.
+
+Multi-repository init can also draft each repository's workspace federation identity. Repeat `--unit-id <repo>=<id>` with one mapping per selected repository; `--unit-kind` and `--repo-url` accept the same `<repo>=<value>` mappings, and `--workspace-id` is shared by all units and defaults to the workspace directory name:
+
+```bash
+hek init --all --workspace-id vgoods \
+  --unit-id rpa-runner=rpa-runner \
+  --unit-id v-goods-backend-ui=v-goods-backend-ui \
+  --unit-id v-goods-project=v-goods-project \
+  --unit-kind rpa-runner=frontend \
+  --unit-kind v-goods-backend-ui=frontend \
+  --unit-kind v-goods-project=backend \
+  --yes
+```
+
+Single-repository init still accepts `--unit-id <id>`. Before applying, the CLI preflights the OpenSpec CLI: when it is missing, the plan carries an `openspec.missing` warning and apply stops before writing with the `npm install -g @fission-ai/openspec@1.12.0` remedy. Passing a workspace container as `--project-root` is rejected during planning; use `--all` or one `--project-root <unit>` per repository instead.
 
 Claude Code, Codex, OpenCode, Cursor, and Gemini CLI are supported. WorkBuddy and Trae Work are supported through a manual handoff because they do not expose a stable CLI contract. For scripts or explicit selection:
 
@@ -144,9 +159,12 @@ npx --yes --package github:8425334/harness-engineering-kit hek workspace exec ba
 npx --yes --package github:8425334/harness-engineering-kit hek workspace compat --contract backend-api-http --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace graph --json
 npx --yes --package github:8425334/harness-engineering-kit hek workspace status --root .. --json
+npx --yes --package github:8425334/harness-engineering-kit hek workspace route --root .. --agent claude --json
 ```
 
 `discover` and `verify` report units, contract edges and diagnostics as JSON and exit 2 when blocked, and `status` answers which unit is not onboarded and which consumer's declared range no longer accepts its provider's published version. `guard` decides whether a write target belongs to the current session from Git facts alone, so a nested unit or a sibling repository is blocked before any code is written. Engineering-level nesting is no longer supported; the split migration may use a one-off, time-boxed waiver, but `verify` keeps reporting blocked until the structure is actually split. Each participating unit owns its own OpenSpec change and spec — when A, B and C participate there are three local specs linked through `governance.json.workspace.related_changes`, and the workspace root never owns a spec. See [Workspace Federation](core/workspace-federation.md).
+
+`hek workspace route` previews or writes workspace-root routing documents: by default `AI.md` plus `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`; `--agent claude` (or another supported agent) limits adapters to that agent, and `--write` is required to create files. Generated files carry the `hek-workspace-routing: managed` marker; existing files without it are never overwritten unless `--force` is passed. The workspace root only holds routing documents and never gets `.hek/`, `openspec/`, or `specs/`.
 
 `guard --stdin` is the same gate for a host agent's write hook: it reads the tool payload (for example `{"tool_input":{"file_path":"src/app.ts"}}`) from stdin and denies the call with exit 2 when the target is nested or belongs to another unit. A payload it cannot interpret is reported as information rather than treated as a violation, so an unfamiliar hook runtime never blocks every write.
 

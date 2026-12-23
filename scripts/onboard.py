@@ -250,7 +250,13 @@ def enclosing_git_root() -> Path | None:
 
 def project_root(value: Path | None) -> Path:
     if value:
-        return value.resolve()
+        resolved = value.resolve()
+        if looks_like_workspace_root(resolved):
+            raise WorkspaceRootError(
+                f"{resolved} contains multiple Git units; use `hek init --all` in that directory, "
+                "an interactive terminal, or --project-root <unit> to select one"
+            )
+        return resolved
     git_root = enclosing_git_root()
     if git_root is not None:
         return git_root
@@ -261,6 +267,12 @@ def project_root(value: Path | None) -> Path:
             "`hek init --all` to select all units, or --project-root <unit> to select one"
         )
     return current
+
+
+def openspec_available() -> bool:
+    """Whether the OpenSpec CLI can be launched for native lifecycle Skills."""
+    executable = openspec_executable()
+    return Path(executable).is_file() or shutil.which(executable) is not None
 
 
 def render_identity_template(template: str, *, unit_id: str, workspace_id: str, unit_kind: str, repo_url: str) -> str:
@@ -398,8 +410,11 @@ def detect_status(root: Path, agent: str | None = None) -> str:
     # install. Treat it as fresh and report ``legacy.unverified`` instead.
     if legacy_unverified(root):
         return "fresh"
-    legacy = any((root / marker).exists() for marker in LEGACY_MARKERS)
-    if legacy:
+    # ``docs/sdd`` can predate HEK in an ordinary repository, so it is reported
+    # as a legacy marker without proving a legacy HEK installation. Only the
+    # retired Skill entries below identify an actual pre-0.5 install.
+    legacy_install_markers = tuple(marker for marker in LEGACY_MARKERS if marker != "docs/sdd")
+    if any((root / marker).exists() for marker in legacy_install_markers):
         return "legacy"
     if agent is not None:
         target = agent_target(agent)
@@ -2091,7 +2106,16 @@ def main() -> int:
     try:
         root = project_root(args.project_root)
     except WorkspaceRootError as exc:
-        print(f"HARNESS ONBOARDING ERROR: {exc}", file=sys.stderr)
+        if args.as_json:
+            print(json.dumps({
+                "schema_version": 1,
+                "status": "blocked",
+                "error_code": "workspace.root",
+                "errors": [str(exc)],
+                "project_root": str((args.project_root or Path.cwd()).resolve()),
+            }, ensure_ascii=False, indent=2))
+        else:
+            print(f"HARNESS ONBOARDING ERROR: {exc}", file=sys.stderr)
         return 2
     source = (args.source_root or Path(__file__).resolve().parents[1]).resolve()
     if not (source / "templates").is_dir() or not (source / "scripts").is_dir():
@@ -2155,6 +2179,16 @@ def run_onboarding(args: argparse.Namespace, root: Path, source: Path) -> int:
     actions = source_actions(source, root, effective_tier, status, agent, unit_id)
     plan = render_plan(root, source, effective_tier, status, actions, agent, installed_version, target_version)
     plan["git_add"] = bool(args.git_add)
+    openspec_missing = any(action.kind == "openspec-init" for action in actions) and not openspec_available()
+    if openspec_missing:
+        plan["warnings"].append({
+            "code": "openspec.missing",
+            "message": (
+                "OpenSpec CLI is not available on PATH; install @fission-ai/openspec@1.12.0 with Node.js 20.19 or "
+                "newer (npm install -g @fission-ai/openspec@1.12.0) before applying so native OpenSpec lifecycle "
+                "Skills can be generated."
+            ),
+        })
     unsupported_transition = version_relation in {"downgrade", "invalid", "unknown-target", "unversioned"}
     if unsupported_transition:
         plan["blocked"] = True
@@ -2184,6 +2218,14 @@ def run_onboarding(args: argparse.Namespace, root: Path, source: Path) -> int:
         return 2
 
     if args.apply:
+        if openspec_missing:
+            return report_blocked(
+                plan,
+                args.as_json,
+                "openspec.missing",
+                "OpenSpec CLI is not available on PATH. Install @fission-ai/openspec@1.12.0 with Node.js 20.19 or "
+                "newer (npm install -g @fission-ai/openspec@1.12.0), then rerun `hek init`.",
+            )
         source_errors = validate_action_sources(source, actions, agent)
         if source_errors:
             if args.as_json:

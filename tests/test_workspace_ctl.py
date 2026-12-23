@@ -63,6 +63,101 @@ class WorkspaceCliTests(unittest.TestCase):
         self.assertEqual(payload["status"], "blocked")
         self.assertTrue(any(item["code"] == "unit.nested" for item in payload["diagnostics"]))
 
+    def test_route_previews_and_writes_managed_root_documents(self) -> None:
+        with fixture("pair-ok") as root:
+            preview = run_workspace(["route", "--root", str(root), "--agent", "claude", "--json"], root)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            payload = json.loads(preview.stdout)
+            self.assertEqual(payload["kind"], "workspace-routing")
+            self.assertEqual(payload["status"], "preview")
+            self.assertEqual([item["file"] for item in payload["files"]], ["AI.md", "CLAUDE.md"])
+            self.assertTrue(all(item["status"] == "would-create" for item in payload["files"]))
+            self.assertFalse((root / "AI.md").exists())
+            self.assertFalse((root / "CLAUDE.md").exists())
+
+            written = run_workspace(["route", "--root", str(root), "--agent", "claude", "--write", "--json"], root)
+            self.assertEqual(written.returncode, 0, written.stderr)
+            payload = json.loads(written.stdout)
+            self.assertEqual(payload["status"], "written")
+            self.assertEqual([item["status"] for item in payload["files"]], ["created", "created"])
+            ai = (root / "AI.md").read_text(encoding="utf-8")
+            self.assertIn("<!-- hek-workspace-routing: managed -->", ai)
+            self.assertIn("`coil-platform`", ai)
+            self.assertIn("`backend-api/**`", ai)
+            self.assertIn("`backend-ui/**`", ai)
+            self.assertIn("backend-api", ai)
+            self.assertIn("backend-ui", ai)
+            claude = (root / "CLAUDE.md").read_text(encoding="utf-8")
+            self.assertIn("先读取 `AI.md`", claude)
+            self.assertIn("`backend-api/**`", claude)
+            self.assertFalse((root / ".hek").exists())
+            self.assertFalse((root / "openspec").exists())
+            self.assertFalse((root / "specs").exists())
+
+            again = run_workspace(["route", "--root", str(root), "--agent", "claude", "--write", "--json"], root)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(
+                [item["status"] for item in json.loads(again.stdout)["files"]],
+                ["unchanged", "unchanged"],
+            )
+
+    def test_route_refuses_unmanaged_files_unless_forced(self) -> None:
+        with fixture("pair-ok") as root:
+            (root / "CLAUDE.md").write_text("# project owned\n", encoding="utf-8")
+            blocked = run_workspace(["route", "--root", str(root), "--agent", "claude", "--write", "--json"], root)
+            self.assertEqual(blocked.returncode, 2)
+            payload = json.loads(blocked.stdout)
+            self.assertEqual(payload["status"], "blocked")
+            self.assertTrue(any("--force" in error for error in payload["errors"]))
+            self.assertEqual((root / "CLAUDE.md").read_text(encoding="utf-8"), "# project owned\n")
+            self.assertFalse((root / "AI.md").exists())
+
+            forced = run_workspace(
+                ["route", "--root", str(root), "--agent", "claude", "--write", "--force", "--json"], root
+            )
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertIn(
+                "<!-- hek-workspace-routing: managed -->",
+                (root / "CLAUDE.md").read_text(encoding="utf-8"),
+            )
+
+    def test_route_defaults_to_all_adapters_and_blocks_broken_workspaces(self) -> None:
+        with fixture("pair-ok") as root:
+            completed = run_workspace(["route", "--root", str(root), "--write", "--json"], root)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            names = sorted(item["file"] for item in json.loads(completed.stdout)["files"])
+            self.assertEqual(names, ["AGENTS.md", "AI.md", "CLAUDE.md", "GEMINI.md"])
+            invalid_agent = run_workspace(["route", "--root", str(root), "--agent", "nope", "--json"], root)
+            self.assertEqual(invalid_agent.returncode, 2)
+        with fixture("pair-orphan") as root:
+            blocked = run_workspace(["route", "--root", str(root), "--write", "--json"], root)
+            self.assertEqual(blocked.returncode, 2)
+            payload = json.loads(blocked.stdout)
+            self.assertEqual(payload["status"], "blocked")
+            self.assertFalse((root / "AI.md").exists())
+
+    def test_route_with_explicit_repos_tolerates_untracked_identities(self) -> None:
+        with fixture("pair-ok") as root:
+            subprocess.run(
+                ["git", "-C", str(root / "backend-api"), "rm", "--cached", "-q", ".hek/project/identity.yaml"],
+                check=True,
+                capture_output=True,
+            )
+            blocked = run_workspace(["route", "--root", str(root), "--agent", "claude", "--json"], root)
+            self.assertEqual(blocked.returncode, 2)
+            allowed = run_workspace(
+                [
+                    "route", "--root", str(root),
+                    "--repo", str(root / "backend-api"), "--repo", str(root / "backend-ui"),
+                    "--agent", "claude", "--write", "--json",
+                ],
+                root,
+            )
+            self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+            self.assertEqual(json.loads(allowed.stdout)["status"], "written")
+            self.assertTrue((root / "AI.md").is_file())
+            self.assertIn("`backend-api/**`", (root / "AI.md").read_text(encoding="utf-8"))
+
     def test_verify_triple_ok_passes_with_three_local_specs(self) -> None:
         with fixture("triple-ok") as root:
             completed = run_workspace(["verify", "--root", str(root), "--json"], root)

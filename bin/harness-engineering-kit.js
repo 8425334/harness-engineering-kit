@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const readline = require('node:readline');
 const { spawnSync } = require('node:child_process');
@@ -53,7 +54,7 @@ const VALUE_OPTIONS = new Set([
   '--workspace-id', '--unit-kind', '--repo-url', '--plan-id', '--change', '--phase',
 ]);
 
-const WORKSPACE_COMMANDS = new Set(['discover', 'verify', 'context', 'exec', 'guard', 'compat', 'graph', 'run', 'pin', 'status']);
+const WORKSPACE_COMMANDS = new Set(['discover', 'verify', 'route', 'context', 'exec', 'guard', 'compat', 'graph', 'run', 'pin', 'status']);
 
 function usage() {
   return `Harness Engineering Kit ${metadata.version}
@@ -73,6 +74,7 @@ Usage:
 Workspace federation:
   harness-engineering-kit workspace discover [--root <dir>]... [--depth N] [--refresh] [--json]
   harness-engineering-kit workspace verify [--root <dir>]... [--json]
+  harness-engineering-kit workspace route [--root <dir>]... [--agent <name>] [--write] [--force] [--json]
   harness-engineering-kit workspace context <path> [--json]
   harness-engineering-kit workspace exec <unit> -- <cmd...>
   harness-engineering-kit workspace guard --path <path> [--session-root <dir>] [--json]
@@ -86,12 +88,16 @@ Options:
   --project-root <path>  Target project (default: current Git root/current directory)
   --project             Accepted for compatibility; init always uses project mode
   --all                 With init, select all Git repositories directly under the workspace directory
+                         and generate workspace-root routing docs alongside each unit
   --source-root <path>   Kit source (default: installed package)
   --tier <1|2>           Install scope: 1 = lightweight, 2 = full (default: 2)
-  --unit-id <id>         Draft .hek/project/identity.yaml for this workspace unit
+  --unit-id <id>         Draft .hek/project/identity.yaml for one repository; in
+                         multi-repo init repeat as --unit-id <repo>=<id>
   --workspace-id <id>    Shared workspace identity for --unit-id
-  --unit-kind <kind>     Kind of the selected workspace unit
-  --repo-url <url>       Canonical Git URL of the selected workspace unit
+  --unit-kind <kind>     Kind of the selected workspace unit; repeat as
+                         --unit-kind <repo>=<kind> to vary per repository
+  --repo-url <url>       Canonical Git URL of the selected workspace unit; repeat
+                         as --repo-url <repo>=<url> to vary per repository
   --plan-id <id>         Apply only if the preview still matches
   --read-only           Suppress writes from check or workspace discover
   --root <path>          Workspace root for a workspace subcommand; repeat to combine roots
@@ -109,6 +115,8 @@ Options:
                          policy, profile, and OpenSpec config
   --git-add              With init, stage newly created root entry files
                          (CLAUDE.md/AGENTS.md/GEMINI.md) using git add; never commits
+  --force                With multi-repo init or workspace route, overwrite
+                         existing workspace-root routing files not managed by hek
   --json                 Machine-readable output: never opens an agent and never prompts;
                          without --yes init prints the plan and exits 2; with --yes it
                          applies, checks, and prints a JSON receipt per target
@@ -139,6 +147,12 @@ never writes outside the project root. doctor is the read-only equivalent. Use
 `;
 }
 
+const REPEATED_IDENTITY_OPTIONS = {
+  '--unit-id': 'unitIds',
+  '--unit-kind': 'unitKinds',
+  '--repo-url': 'repoUrls',
+};
+
 function applyOption(result, name, value) {
   if (!value || value.startsWith('-')) throw new Error(`${name} requires a value`);
   if (name === '--tier' && !['1', '2'].includes(value)) throw new Error('--tier must be 1 or 2');
@@ -150,6 +164,12 @@ function applyOption(result, name, value) {
     result.options.root = [...(result.options.root || []), value];
     return;
   }
+  const repeated = REPEATED_IDENTITY_OPTIONS[name];
+  if (repeated) {
+    result.options[repeated] = [...(result.options[repeated] || []), value];
+  }
+  // Keep the singular alias for the `hek ui` adapter, which forwards one
+  // identity per selected repository.
   result.options[optionName] = value;
 }
 
@@ -194,6 +214,8 @@ function parseArgs(argv, result = { command: null, options: {} }) {
     else if (token === '--keep-project-facts') result.options.keepProjectFacts = true;
     else if (token === '--git-add') result.options.gitAdd = true;
     else if (token === '--refresh') result.options.refresh = true;
+    else if (token === '--write') result.options.write = true;
+    else if (token === '--force') result.options.force = true;
     else if (token === '--all') result.options.all = true;
     else if (token === '--stdin') result.options.stdin = true;
     else if (VALUE_OPTIONS.has(token)) {
@@ -560,6 +582,11 @@ function workspaceArgs(options) {
   if (options.json) args.push('--json');
   if (subcommand === 'discover' && options.refresh) args.push('--refresh');
   if (subcommand === 'discover' && options.readOnly) args.push('--read-only');
+  if (subcommand === 'route') {
+    if (options.agent) args.push('--agent', options.agent);
+    if (options.write) args.push('--write');
+    if (options.force) args.push('--force');
+  }
   if (subcommand === 'context') {
     if (!positionals.length) throw new Error('workspace context requires a <path>');
     args.push(positionals[0]);
@@ -610,6 +637,23 @@ function runWorkspace(options) {
   });
   if (completed.error) throw completed.error;
   return typeof completed.status === 'number' ? completed.status : 2;
+}
+
+function invokeWorkspaceScript(args, options = {}, capture = false) {
+  const interpreter = findPython();
+  const sourceRoot = path.resolve(options.sourceRoot || packageRoot);
+  const script = path.join(sourceRoot, 'scripts', 'workspace_ctl.py');
+  if (!fs.existsSync(script) || !fs.statSync(script).isFile()) {
+    throw new Error(`Harness source is missing scripts/workspace_ctl.py: ${path.dirname(script)}`);
+  }
+  const completed = spawnSync(interpreter.command, [...interpreter.args, script, ...args], {
+    cwd: path.resolve(options.cwd || options.projectRoot || process.cwd()),
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  if (completed.error) throw completed.error;
+  return completed;
 }
 
 function invoke(modes, options, capture = false) {
@@ -745,21 +789,127 @@ async function selectInitProjects(options, interactive) {
   const { project_root: projectRoot, projects } = JSON.parse(listed.stdout);
   if (options.all) {
     if (!projects.length) throw new Error('请在包含 Git 仓库的工作区目录中运行 hek init --all。');
-    return { projects };
+    return { projects, workspaceRoot: projectRoot };
   }
   if (projects.length < 2) return { projectRoot: projects[0]?.path || projectRoot, projects: null };
   if (!interactive || options.json) throw new Error('检测到多个 Git 仓库，请在终端中选择，或为批量任务指定 --all。');
-  const items = projects.map((project) => {
-    const installed = project.installed ? `已安装 HEK ${project.version || '（版本未知）'}` : '未安装';
-    return {
-      value: project,
-      label: path.basename(project.path),
-      hint: installed,
-    };
-  });
+  const items = projects.map((project) => ({
+    value: project,
+    label: path.basename(project.path),
+    hint: project.installed ? `已安装 HEK ${project.version || '（版本未知）'}` : '未安装',
+  }));
   const selected = await selectWithArrows('选择要初始化的 Git 仓库（默认全选）', items, 0, { multiple: true });
   if (selected.length) console.log(`✓ 已选择 ${selected.length} 个仓库：${selected.map((item) => item.label).join('、')}`);
-  return { projects: selected.map((item) => item.value) };
+  return { projects: selected.map((item) => item.value), workspaceRoot: projectRoot };
+}
+
+const WORKSPACE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
+
+function normalizedSlug(value) {
+  return String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+function derivedId(baseName, prefix) {
+  const slug = normalizedSlug(baseName);
+  if (WORKSPACE_ID_PATTERN.test(slug)) return slug;
+  const digest = crypto.createHash('sha256').update(String(baseName)).digest('hex').slice(0, 8);
+  return `${prefix}-${digest}`;
+}
+
+function defaultUnitId(projectPath) {
+  return derivedId(path.basename(path.resolve(projectPath)), 'unit');
+}
+
+function defaultUnitKind(projectPath) {
+  const resolved = path.resolve(projectPath);
+  if (
+    fs.existsSync(path.join(resolved, 'pom.xml'))
+    || fs.existsSync(path.join(resolved, 'build.gradle'))
+    || fs.existsSync(path.join(resolved, 'build.gradle.kts'))
+  ) return 'backend';
+  if (fs.existsSync(path.join(resolved, 'package.json'))) return 'frontend';
+  if (fs.existsSync(path.join(resolved, 'pyproject.toml'))) return 'library';
+  return 'backend';
+}
+
+function defaultWorkspaceId(workspaceRoot) {
+  return derivedId(path.basename(path.resolve(workspaceRoot)), 'workspace');
+}
+
+// Resolve identity flags for all selected targets. Single-repo init accepts a
+// plain `--unit-id <id>`; multi-repo init accepts `<repo>=<value>` mappings or
+// derives one draft identity per repository when no unit-id is supplied.
+function resolveIdentityTargets(options, projectPaths, workspaceMode = false) {
+  const fields = [
+    { flag: '--unit-id', array: 'unitIds', prop: 'unitId', unique: true },
+    { flag: '--unit-kind', array: 'unitKinds', prop: 'unitKind' },
+    { flag: '--repo-url', array: 'repoUrls', prop: 'repoUrl' },
+  ];
+  const batch = workspaceMode || projectPaths.length > 1;
+  const perTarget = projectPaths.map(() => ({}));
+  if (batch) {
+    if (!(options.unitIds || []).length) {
+      projectPaths.forEach((projectPath, index) => {
+        perTarget[index].unitId = defaultUnitId(projectPath);
+      });
+    }
+    if (!(options.unitKinds || []).length) {
+      projectPaths.forEach((projectPath, index) => {
+        perTarget[index].unitKind = defaultUnitKind(projectPath);
+      });
+    }
+  }
+  const matchesRepo = (projectPath, repo) => {
+    const resolved = path.resolve(projectPath);
+    const key = String(repo).replace(/[\\/]+$/, '').toLowerCase();
+    return path.basename(resolved).toLowerCase() === key || resolved.toLowerCase() === key;
+  };
+  for (const field of fields) {
+    const values = options[field.array] || (options[field.prop] ? [options[field.prop]] : []);
+    let shared;
+    const mapped = new Map();
+    for (const raw of values) {
+      const value = String(raw);
+      const separator = value.indexOf('=');
+      const repo = separator > 0 ? value.slice(0, separator) : null;
+      const assigned = separator > 0 ? value.slice(separator + 1) : value;
+      if (!assigned) throw new Error(`${field.flag} requires a non-empty value`);
+      if (!repo) {
+        if (batch && field.unique) {
+          throw new Error(`多仓初始化请使用 ${field.flag} <仓库目录>=<值> 为每个仓库分别指定。`);
+        }
+        shared = assigned;
+        continue;
+      }
+      const index = projectPaths.findIndex((projectPath) => matchesRepo(projectPath, repo));
+      if (index < 0) throw new Error(`${field.flag} 指定的仓库不在本次初始化范围：${repo}`);
+      if (mapped.has(index)) throw new Error(`${field.flag} 重复指定仓库：${repo}`);
+      mapped.set(index, assigned);
+    }
+    if (batch && field.unique && values.length > 0) {
+      const missing = projectPaths
+        .filter((_, index) => !mapped.has(index))
+        .map((projectPath) => path.basename(projectPath));
+      if (missing.length) {
+        throw new Error(`请为以下仓库指定 ${field.flag} <仓库目录>=<值>：${missing.join('、')}`);
+      }
+    }
+    perTarget.forEach((target, index) => {
+      const value = mapped.has(index) ? mapped.get(index) : shared;
+      if (value !== undefined) target[field.prop] = value;
+    });
+  }
+  return perTarget;
+}
+
+function withIdentity(options, identity = {}) {
+  const next = { ...options };
+  for (const prop of ['unitId', 'unitKind', 'repoUrl', 'unitIds', 'unitKinds', 'repoUrls']) delete next[prop];
+  return { ...next, ...identity };
 }
 
 function prepareInit(options) {
@@ -781,7 +931,7 @@ function prepareInit(options) {
   };
 }
 
-function reportInitBatch(runs, { json }) {
+function reportInitBatch(runs, { json }, extra = {}) {
   if (json) {
     const projects = runs.map((run) => ({
       project_root: run.projectRoot,
@@ -789,7 +939,10 @@ function reportInitBatch(runs, { json }) {
       ...(run.receipt ? { receipt: run.receipt } : { plan: run.plan }),
       ...(run.error ? { error: run.error } : {}),
     }));
-    console.log(JSON.stringify({ projects }, null, 2));
+    const payload = { projects };
+    if (extra.workspaceRoot) payload.workspace_root = extra.workspaceRoot;
+    if (extra.routing) payload.routing = extra.routing;
+    console.log(JSON.stringify(payload, null, 2));
   } else {
     console.log('\n批量初始化结果');
     for (const run of runs) {
@@ -798,18 +951,39 @@ function reportInitBatch(runs, { json }) {
     }
   }
   if (runs.some((run) => run.status === 130)) return 130;
-  return runs.find((run) => run.status !== 0)?.status || 0;
+  const runFailure = runs.find((run) => run.status !== 0)?.status;
+  if (runFailure) return runFailure;
+  if (extra.routing && !['written', 'preview', 'unchanged'].includes(extra.routing.status)) return 2;
+  return 0;
 }
 
 async function runInit(options) {
   if (options.all && options.planId) throw new Error('逐仓确认计划时请指定一个 --project-root。');
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  const { projects, projectRoot } = await selectInitProjects(options, interactive);
+  const { projects, projectRoot, workspaceRoot } = await selectInitProjects(options, interactive);
   if (projects?.length === 0) {
     console.log('未选择仓库，已取消初始化。');
     return 0;
   }
   if (!options.projectRoot && projectRoot) options = { ...options, projectRoot };
+  const selectedPaths = projects ? projects.map((project) => project.path) : [options.projectRoot || process.cwd()];
+  let identities;
+  try {
+    identities = resolveIdentityTargets(options, selectedPaths, Boolean(projects && workspaceRoot));
+  } catch (error) {
+    console.error(error.message);
+    return 2;
+  }
+  if (projects && workspaceRoot && !options.workspaceId && identities.some((identity) => identity.unitId)) {
+    // A federated workspace shares one workspace_id; default it to the workspace
+    // directory name instead of letting each unit fall back to its own name.
+    try {
+      options = { ...options, workspaceId: defaultWorkspaceId(workspaceRoot) };
+    } catch (error) {
+      console.error(error.message);
+      return 2;
+    }
+  }
 
   if (options.direct && (options.agent || process.env.HEK_AGENT)) {
     console.error('已指定 --direct：忽略 --agent/HEK_AGENT，执行确定性安装。');
@@ -830,8 +1004,8 @@ async function runInit(options) {
     return 2;
   }
 
-  if (projects?.length > 1 && options.unitId) {
-    console.error('--unit-id 仅适用于单个仓库，请为每个仓库分别指定单元 ID。');
+  if (projects?.length > 1 && options.planId) {
+    console.error('逐仓确认计划时请指定一个 --project-root。');
     return 2;
   }
 
@@ -853,7 +1027,9 @@ async function runInit(options) {
     options.gitAdd = await selectGitAdd();
   }
 
-  const targets = projects ? projects.map((project) => ({ ...options, projectRoot: project.path })) : [options];
+  const targets = projects
+    ? projects.map((project, index) => withIdentity({ ...options, projectRoot: project.path }, identities[index]))
+    : [withIdentity(options, identities[0])];
   const runs = targets.map(prepareInit);
   const ready = runs.filter((run) => run.status === 0);
   if (options.plan || !ready.length) {
@@ -915,7 +1091,42 @@ async function runInit(options) {
     }
     run.outcome = run.status !== 0 ? `失败（退出码 ${run.status}）` : (agentFirst ? 'Agent 会话已结束' : '初始化完成');
   }
-  return projects ? reportInitBatch(runs, options) : runs[0].status;
+  let routing = null;
+  if (projects && workspaceRoot) {
+    const repoPaths = projects
+      .map((project) => project.path)
+      .filter((repo) => fs.existsSync(path.join(repo, '.hek', 'project', 'identity.yaml')));
+    if (repoPaths.length) {
+      const routeAgent = findAgent(options.agent || requestedAgent);
+      const routingArgs = [
+        'route', '--root', workspaceRoot,
+        ...repoPaths.flatMap((repo) => ['--repo', repo]),
+        '--write', '--json',
+      ];
+      if (routeAgent) routingArgs.push('--agent', routeAgent.id);
+      if (options.force) routingArgs.push('--force');
+      const completed = invokeWorkspaceScript(routingArgs, options, true);
+      routing = parsePlan(completed.stdout);
+      if (!routing) {
+        routing = {
+          schema_version: 1,
+          kind: 'workspace-routing',
+          status: 'blocked',
+          files: [],
+          errors: [completed.stderr.trim() || 'workspace routing failed'],
+        };
+      }
+      if (completed.status !== 0) routing.status = 'blocked';
+      if (!options.json) {
+        if (routing.files && routing.files.length) {
+          console.log('\n工作区根路由文件');
+          routing.files.forEach((entry) => console.log(`  ${entry.status} ${entry.path}`));
+        }
+        (routing.errors || []).forEach((error) => console.error(`  路由失败: ${error}`));
+      }
+    }
+  }
+  return projects ? reportInitBatch(runs, options, { workspaceRoot, routing }) : runs[0].status;
 }
 
 function applyInit(run, deferredAgent, batch) {

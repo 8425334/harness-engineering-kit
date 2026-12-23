@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "change_id": "fix-multi-repo-init",
+  "title": "修复多仓初始化与预检",
+  "profile": "standard",
+  "risk": "medium",
+  "skill": "engineering",
+  "mode": "fullstack",
+  "trigger": "explicit-selection",
+  "delivery_scope": "technical",
+  "production_record": null,
+  "project_root": ".",
+  "owner": "harness-engineering-kit maintainers",
+  "orchestration": {
+    "change_id": "fix-multi-repo-init",
+    "lifecycle_owner": "openspec",
+    "governance_provider": "harness-engineering",
+    "workflows": [
+      "explore",
+      "propose",
+      "apply",
+      "verify",
+      "sync",
+      "archive"
+    ],
+    "governance": [
+      "context",
+      "requirement-reflection",
+      "approval",
+      "execution-evidence",
+      "fitness",
+      "production"
+    ]
+  },
+  "created_at": "2026-12-23T14:26:47.724703+00:00",
+  "updated_at": "2026-12-23T14:26:47.724703+00:00",
+  "events": [
+    {
+      "event": "skill.triggered",
+      "change_id": "fix-multi-repo-init",
+      "skill": "engineering",
+      "mode": "fullstack",
+      "trigger": "explicit-selection",
+      "phase": "EXPLORE",
+      "actor": "harness-engineering-kit maintainers",
+      "reason": null,
+      "at": "2026-12-23T14:26:47.724703+00:00"
+    }
+  ]
+}

@@ -542,6 +542,106 @@ test('init --all refreshes selected Kit resources and continues after a blocked 
   assert.equal(fs.existsSync(path.join(workspace, HEK.version)), false);
 });
 
+test('init refuses an explicit workspace container as --project-root', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-workspace-root-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspace = path.join(base, 'workspace');
+  for (const name of ['unit-a', 'unit-b']) {
+    fs.mkdirSync(path.join(workspace, name, '.git'), { recursive: true });
+  }
+  const result = run(['init', '--project', '--project-root', workspace, '--source-root', root, '--json'], { cwd: workspace });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.error_code, 'workspace.root');
+  assert.match(payload.errors[0], /multiple Git units/);
+  assert.equal(fs.existsSync(path.join(workspace, HEK.version)), false);
+  assert.equal(fs.existsSync(path.join(workspace, '.git')), false);
+});
+
+test('multi-repo init initializes workspace root routing and unit identities in one run', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-workspace-all-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspace = path.join(base, 'vgoods');
+  for (const name of ['rpa-runner', 'v-goods-project']) {
+    fs.mkdirSync(path.join(workspace, name, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, name, '.git', 'config'),
+      `[remote "origin"]\n\turl = https://example.invalid/${name}.git\n`,
+    );
+  }
+  fs.writeFileSync(path.join(workspace, 'rpa-runner', 'package.json'), '{"name":"rpa-runner"}\n');
+  fs.writeFileSync(path.join(workspace, 'v-goods-project', 'pom.xml'), '<project/>\n');
+  const result = run([
+    'init', '--project', '--all', '--source-root', root, '--agent', 'workbuddy',
+    '--repo-url', 'rpa-runner=https://example.invalid/rpa-runner.git',
+    '--repo-url', 'v-goods-project=https://example.invalid/v-goods-project.git',
+    '--tier', '1', '--json', '--yes', '--no-check',
+  ], { cwd: workspace });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.workspace_root, workspace);
+  assert.equal(payload.routing.status, 'written');
+  const ai = fs.readFileSync(path.join(workspace, 'AI.md'), 'utf8');
+  assert.match(ai, /<!-- hek-workspace-routing: managed -->/);
+  assert.match(ai, /`rpa-runner\/\*\*`/);
+  assert.match(ai, /`v-goods-project\/\*\*`/);
+  assert.match(ai, /workspace_id: `vgoods`/);
+  assert.ok(fs.existsSync(path.join(workspace, 'AGENTS.md')));
+  assert.equal(fs.existsSync(path.join(workspace, 'CLAUDE.md')), false);
+  assert.equal(fs.existsSync(path.join(workspace, '.hek')), false);
+  assert.equal(fs.existsSync(path.join(workspace, 'openspec')), false);
+  const frontend = fs.readFileSync(path.join(workspace, 'rpa-runner', '.hek/project/identity.yaml'), 'utf8');
+  assert.match(frontend, /unit_id: "rpa-runner"/);
+  assert.match(frontend, /unit_kind: "frontend"/);
+  assert.match(frontend, /workspace_id: "vgoods"/);
+  const backend = fs.readFileSync(path.join(workspace, 'v-goods-project', '.hek/project/identity.yaml'), 'utf8');
+  assert.match(backend, /unit_id: "v-goods-project"/);
+  assert.match(backend, /unit_kind: "backend"/);
+});
+
+test('init --all drafts per-repository identity from repo=value mappings', (t) => {  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-identity-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspace = path.join(base, 'vgoods-ws');
+  for (const name of ['alpha', 'beta']) {
+    fs.mkdirSync(path.join(workspace, name, '.git'), { recursive: true });
+  }
+  const result = run([
+    'init', '--project', '--all', '--source-root', root, '--agent', 'workbuddy', '--tier', '1',
+    '--unit-id', 'alpha=alpha', '--unit-id', 'beta=beta',
+    '--unit-kind', 'alpha=frontend', '--unit-kind', 'beta=backend',
+    '--repo-url', 'alpha=https://example.invalid/alpha',
+    '--repo-url', 'beta=https://example.invalid/beta',
+    '--json', '--yes', '--no-check',
+  ], { cwd: workspace });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { projects } = JSON.parse(result.stdout);
+  assert.deepEqual(projects.map((project) => path.basename(project.project_root)), ['alpha', 'beta']);
+  for (const [name, kind] of [['alpha', 'frontend'], ['beta', 'backend']]) {
+    const identity = fs.readFileSync(path.join(workspace, name, '.hek/project/identity.yaml'), 'utf8');
+    assert.match(identity, new RegExp(`unit_id: "${name}"`));
+    assert.match(identity, new RegExp(`unit_kind: "${kind}"`));
+    assert.match(identity, /workspace_id: "vgoods-ws"/);
+    assert.match(identity, new RegExp(`repo_url: "https://example.invalid/${name}"`));
+  }
+});
+
+test('multi-repo identity flags require repository mappings for every target', (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-identity-bad-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  for (const name of ['alpha', 'beta']) {
+    fs.mkdirSync(path.join(workspace, name, '.git'), { recursive: true });
+  }
+  const base = ['init', '--project', '--all', '--source-root', root, '--agent', 'workbuddy', '--tier', '1', '--json', '--yes'];
+  const plain = run([...base, '--unit-id', 'alpha'], { cwd: workspace });
+  assert.equal(plain.status, 2, plain.stdout + plain.stderr);
+  assert.match(plain.stderr, /--unit-id <仓库目录>=<值>/);
+  const incomplete = run([...base, '--unit-id', 'alpha=alpha'], { cwd: workspace });
+  assert.equal(incomplete.status, 2, incomplete.stdout + incomplete.stderr);
+  assert.match(incomplete.stderr, /beta/);
+  assert.equal(fs.existsSync(path.join(workspace, 'alpha', HEK.version)), false);
+  assert.equal(fs.existsSync(path.join(workspace, 'beta', HEK.version)), false);
+});
+
 test('init --json without --yes prints the plan and exits 2', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cli-'));
   const result = run(['init', '--project', '--project-root', directory, '--source-root', root, '--json'], { cwd: directory });

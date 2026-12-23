@@ -1180,3 +1180,254 @@ def graph(projection: Projection) -> dict[str, list[str]]:
             if provider and provider not in adjacency[unit.unit_id]:
                 adjacency[unit.unit_id].append(provider)
     return {key: sorted(value) for key, value in sorted(adjacency.items())}
+
+
+ROUTING_SCHEMA_VERSION = 1
+ROUTING_KIND = "workspace-routing"
+ROUTING_MARKER = "<!-- hek-workspace-routing: managed -->"
+ROUTING_AGENT_ADAPTERS = {
+    "claude": "CLAUDE.md",
+    "codex": "AGENTS.md",
+    "opencode": "AGENTS.md",
+    "cursor": "AGENTS.md",
+    "gemini": "GEMINI.md",
+    "workbuddy": "AGENTS.md",
+    "trae-work": "AGENTS.md",
+}
+ROUTING_DEFAULT_ADAPTERS = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def routing_adapters(agent: str | None) -> list[str]:
+    if agent is None:
+        return list(ROUTING_DEFAULT_ADAPTERS)
+    if agent not in ROUTING_AGENT_ADAPTERS:
+        raise ValueError(
+            "unsupported agent for workspace routing: "
+            + str(agent)
+            + " (expected one of "
+            + ", ".join(sorted(ROUTING_AGENT_ADAPTERS))
+            + ")"
+        )
+    return [ROUTING_AGENT_ADAPTERS[agent]]
+
+
+def _routing_path_label(unit: Unit) -> str:
+    return f"{unit.path}/**" if unit.path not in {"", "."} else "**"
+
+
+def _routing_contracts_summary(unit: Unit) -> str:
+    parts: list[str] = []
+    if unit.publishes:
+        parts.append("publishes: " + ", ".join(str(item.get("contract")) for item in unit.publishes))
+    if unit.consumes:
+        parts.append("consumes: " + ", ".join(str(item.get("contract")) for item in unit.consumes))
+    return "; ".join(parts) if parts else "-"
+
+
+def _routing_identity_md(projection: Projection, root_path: Path, units: list[Unit]) -> str:
+    workspace_id = projection.workspace_id or "(none)"
+    versions = sorted({unit.kit_version or "unknown" for unit in units})
+    lines = [
+        ROUTING_MARKER,
+        f"# {workspace_id} 多仓工作区路由上下文",
+        "",
+        f"Scope: `{root_path}` 是多个独立 Git 单元的 workspace 父目录，本身不是 Git 仓库，也不是 HEK unit。本文件由 `hek workspace route` 生成，只负责跨仓路由与只读协调；代码写入必须在对应 unit 仓根进行。",
+        "",
+        "## 工作区身份",
+        "",
+        f"- workspace_id: `{workspace_id}`",
+        f"- Unit 数量: {len(units)}",
+        f"- Kit 版本: {', '.join(versions) if versions else 'unknown'}",
+        "",
+        "## Unit 路由表",
+        "",
+        "| 目录 / 匹配路径 | unit_id | unit_kind | Kit 版本 | 仓库 | 契约 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for unit in units:
+        lines.append(
+            f"| `{_routing_path_label(unit)}` | `{unit.unit_id}` | {unit.unit_kind} | "
+            f"{unit.kit_version or 'unknown'} | {unit.repo_url or '-'} | {_routing_contracts_summary(unit)} |"
+        )
+    lines.extend(["", "## 路径路由", ""])
+    for unit in units:
+        lines.append(
+            f"- `{_routing_path_label(unit)}` → unit `{unit.unit_id}`（{unit.unit_kind}）"
+        )
+    lines.extend([
+        "",
+        "## 会话与写入边界",
+        "",
+        "1. 每个 unit 独立开启 Agent 会话，会话根必须是 unit 仓根：执行 `hek workspace exec <unit> -- <agent-cli>`，或先 `cd` 到对应 unit 目录再启动 Agent。",
+        "2. 在父目录启动的会话仅用于跨仓只读查看与协调；`--add-dir` 只扩展读取范围，不加载子仓 Skill。",
+        f"3. 父目录不是 Git 仓，`hek workspace guard --session-root {root_path}` 会因 `harness.mismatch` 阻断；写入前把会话根切到目标 unit 并执行 `hek workspace guard --path <目标文件> --session-root <unit根> --json`。",
+        "4. 进入 unit 后，先读该仓的 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`（按 Agent）、`.hek/project/agent-policy.yaml`、`.hek/project/profile.yaml`、`.hek/context/ai.json` 与 `.hek/project/identity.yaml`，由 `engineering` Skill 驱动 OpenSpec 生命周期。",
+        "5. 禁止在父目录创建 `openspec/`、`specs/`、`.hek/` 或任何 unit 级控制面文件。",
+        "",
+        "## 检查命令",
+        "",
+        "```powershell",
+        f"hek workspace status --root {root_path} --json",
+        f"hek workspace verify --root {root_path} --json",
+    ])
+    for unit in units:
+        check_root = root_path if unit.path in {"", "."} else root_path / unit.path
+        lines.append(f"hek check --project-root {check_root}")
+    lines.append("```")
+    if projection.contracts:
+        lines.extend(["", "## 契约", ""])
+        for contract in projection.contracts:
+            consumers = ", ".join(contract.get("consumers") or []) or "-"
+            lines.append(
+                f"- `{contract.get('contract')}`: provider `{contract.get('provider')}`, consumers: {consumers}"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _routing_adapter_md(projection: Projection, root_path: Path, units: list[Unit], adapter: str) -> str:
+    workspace_id = projection.workspace_id or "(none)"
+    agent_label = {
+        "CLAUDE.md": "Claude",
+        "AGENTS.md": "Agent",
+        "GEMINI.md": "Gemini",
+    }.get(adapter, "Agent")
+    lines = [
+        ROUTING_MARKER,
+        f"# {workspace_id} {agent_label} Workspace Entry",
+        "",
+        f"本目录 `{root_path}` 是多仓 workspace 父目录，不是 Git 仓库，也不是 HEK unit。",
+        "",
+        "每次会话开始先读取 `AI.md`（同目录），按其中的 Unit 路由表确定目标仓库；进入该仓后加载其 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`（按 Agent）、`.hek/project/agent-policy.yaml`、`.hek/project/profile.yaml`、`.hek/context/ai.json` 与 `.hek/project/identity.yaml`。",
+        "",
+        "## 路由约束",
+        "",
+    ]
+    for unit in units:
+        lines.append(
+            f"- 目标路径在 `{_routing_path_label(unit)}` → unit `{unit.unit_id}`（{unit.unit_kind}）"
+        )
+    lines.extend([
+        "- 非平凡代码变更必须在对应 unit 仓根会话中执行：`cd <unit>` 后启动 Agent，或 `hek workspace exec <unit> -- <agent-cli>`，以加载该仓的 `engineering` Skill。",
+        f"- 父目录会话只做只读跨仓查看与协调，不直接写入任何 unit；`hek workspace guard --session-root {root_path}` 会因父目录不是 Git 仓而阻断（`harness.mismatch`）。",
+        "- 不在父目录创建 `openspec/`、`specs/`、`.hek/` 或 unit 级控制面文件。",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def routing_projection(root_path: Path, unit_roots: list[Path]) -> Projection:
+    """Build a routing-only projection from explicitly selected unit roots.
+
+    Used by ``hek init`` while identities are still untracked drafts, so
+    untracked identity files are accepted here. Missing or invalid identities
+    still block routing rather than silently dropping a unit.
+    """
+    resolved_root = root_path.resolve()
+    units: list[Unit] = []
+    diagnostics: list[Diagnostic] = []
+    for raw in unit_roots:
+        repo = Path(raw).resolve()
+        try:
+            repo.relative_to(resolved_root)
+        except ValueError:
+            diagnostics.append(
+                Diagnostic(BLOCKED, "workspace.root", f"unit repository is outside workspace root: {repo}")
+            )
+            continue
+        try:
+            payload = load_identity(repo)
+        except (OSError, UnicodeError, ValueError) as exc:
+            code = "identity.missing" if not (repo / IDENTITY_REL).is_file() else "identity.schema"
+            diagnostics.append(Diagnostic(BLOCKED, code, f"{repo}: {exc}"))
+            continue
+        relative = repo.relative_to(resolved_root).as_posix() if repo != resolved_root else "."
+        harness_root = locate_harness_root(repo) or repo
+        units.append(
+            Unit(
+                unit_id=str(payload.get("unit_id")),
+                workspace_id=str(payload.get("workspace_id")),
+                unit_kind=str(payload.get("unit_kind")),
+                root=repo,
+                harness_root=harness_root,
+                root_index=0,
+                path=relative,
+                harness_rel=relative,
+                kit_version=read_version(repo),
+                identity_sha256=identity_sha256(repo),
+                tracked=git_tracked(repo, IDENTITY_REL),
+                repo_url=payload.get("repo_url"),
+                owner=payload.get("owner"),
+                publishes=[dict(item) for item in payload.get("publishes") or []],
+                consumes=[dict(item) for item in payload.get("consumes") or []],
+            )
+        )
+    seen_ids: set[str] = set()
+    duplicates: set[str] = set()
+    for unit in units:
+        if unit.unit_id in seen_ids:
+            duplicates.add(unit.unit_id)
+        seen_ids.add(unit.unit_id)
+    for unit_id in sorted(duplicates):
+        diagnostics.append(Diagnostic(BLOCKED, "identity.duplicate", f"unit_id is duplicated: {unit_id}", unit_id))
+    workspace_ids = {unit.workspace_id for unit in units}
+    if len(workspace_ids) > 1:
+        diagnostics.append(
+            Diagnostic(
+                BLOCKED,
+                "workspace.mixed",
+                f"one discover/verify call accepts a single workspace_id, found: {', '.join(sorted(workspace_ids))}",
+            )
+        )
+    versions = {unit.kit_version for unit in units if unit.kit_version}
+    if len(versions) > 1:
+        diagnostics.append(
+            Diagnostic(
+                BLOCKED,
+                "kit.version-mismatch",
+                f".hek/VERSION differs across units: {', '.join(sorted(versions))}",
+            )
+        )
+    if not units and not diagnostics:
+        diagnostics.append(Diagnostic(BLOCKED, "workspace.root", f"no units selected under: {resolved_root}"))
+    return Projection(
+        roots=[str(resolved_root)],
+        workspace_id=sorted(workspace_ids)[0] if len(workspace_ids) == 1 else None,
+        units=sorted(units, key=lambda item: item.unit_id),
+        contracts=[],
+        diagnostics=sort_diagnostics(diagnostics),
+        digest=digest_units(units),
+    )
+
+
+def workspace_routing_documents(
+    projection: Projection,
+    root_path: Path,
+    *,
+    agent: str | None = None,
+) -> list[dict[str, str]]:
+    """Render root routing docs for one workspace root.
+
+    Only routing documents are produced. The workspace root never receives
+    ``.hek/``, ``openspec/``, or ``specs/``; those remain owned by each unit.
+    """
+    resolved = root_path.resolve()
+    try:
+        root_index = [Path(item).resolve() for item in projection.roots].index(resolved)
+    except ValueError as exc:
+        raise ValueError(f"workspace root is not part of the projection: {resolved}") from exc
+    units = [unit for unit in projection.units if unit.root_index == root_index]
+    if not units:
+        raise ValueError(f"no units found under workspace root: {resolved}")
+    documents = [
+        {
+            "file": "AI.md",
+            "kind": "context",
+            "content": _routing_identity_md(projection, resolved, units),
+        }
+    ]
+    for adapter in routing_adapters(agent):
+        documents.append({
+            "file": adapter,
+            "kind": "adapter",
+            "content": _routing_adapter_md(projection, resolved, units, adapter),
+        })
+    return documents

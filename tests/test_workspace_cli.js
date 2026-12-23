@@ -68,6 +68,18 @@ test('parses workspace subcommands, repeated --root, and the exec separator', ()
   const hook = cliModule.parseArgs(['workspace', 'guard', '--stdin', '--json']);
   assert.ok(cliModule.workspaceArgs(hook.options).includes('--stdin'));
   assert.throws(() => cliModule.workspaceArgs({ subcommand: 'guard' }), /--path <path> or --stdin/);
+
+  const route = cliModule.parseArgs([
+    'workspace', 'route', '--root', 'a', '--agent', 'claude', '--write', '--force', '--json',
+  ]);
+  assert.equal(route.options.subcommand, 'route');
+  assert.equal(route.options.agent, 'claude');
+  assert.equal(route.options.write, true);
+  assert.equal(route.options.force, true);
+  const routeArgs = cliModule.workspaceArgs(route.options);
+  assert.ok(routeArgs.includes('--write'));
+  assert.ok(routeArgs.includes('--force'));
+  assert.deepEqual(routeArgs.slice(routeArgs.indexOf('--agent'), routeArgs.indexOf('--agent') + 2), ['--agent', 'claude']);
 });
 
 test('forwards workspace arguments to the Python entry point', () => {

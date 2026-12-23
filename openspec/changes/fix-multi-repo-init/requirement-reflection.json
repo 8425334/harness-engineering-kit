@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "outcome": "ready",
+  "actor": "engineering",
+  "at": "2026-12-23T14:40:00+00:00",
+  "requirement_id": "fix-multi-repo-init",
+  "source": "用户确认修复范围：Kit 代码缺陷、本机环境与 vgoods 初始化、多仓逐仓身份支持",
+  "summary": "修复 D:\\develop\\vgoods 多仓 hek init 暴露的工作区根计划误报、OpenSpec 缺失回滚与逐仓 identity 缺失问题。",
+  "scope": [
+    "scripts/onboard.py",
+    "bin/harness-engineering-kit.js",
+    "tests",
+    "README.md",
+    "README.zh.md"
+  ],
+  "acceptance": [
+    "显式工作区根作为 --project-root 在计划阶段阻断并返回 workspace.root",
+    "缺少 OpenSpec CLI 时计划警告且 apply 写入前阻断",
+    "多仓 --all 可用 repo=value 映射逐仓生成 identity.yaml 并共享 workspace_id",
+    "单仓 --unit-id 与 hek ui 保持兼容",
+    "目标测试与 npm run verify 通过"
+  ],
+  "constraints": [
+    "不改变单仓安装产物和 identity schema",
+    "不自动提交 identity.yaml",
+    "保持既有计划/回执兼容"
+  ],
+  "authority": "用户消息「需要修复」并在选择器中确认全部三项修复范围。"
+}

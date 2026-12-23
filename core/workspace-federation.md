@@ -48,6 +48,7 @@ cross-unit change; it only stores references.
 | --- | --- |
 | `hek workspace discover [--root <dir>]... [--depth N] [--json]` | Aggregate the projection |
 | `hek workspace verify [--root <dir>]... [--json]` | Validate the invariants; exit 2 when blocked |
+| `hek workspace route [--root <dir>]... [--agent <name>] [--write] [--force] [--json]` | Preview or write workspace-root routing documents (`AI.md` + agent adapters) |
 | `hek workspace context <path> [--json]` | Answer path ownership, context to load and `input_bytes` |
 | `hek workspace exec <unit> -- <cmd...>` | Run a command in a unit root with `HEK_UNIT`/`HEK_WORKSPACE` |
 | `hek workspace guard --path <path> [--session-root <dir>] [--json]` | Pre-write boundary guard; exit 2 blocks coding |
@@ -65,6 +66,13 @@ Exit codes match the rest of the Kit: `0` pass, `2` blocked.
 
 - Start one agent session per unit root. Use `--add-dir` (or an equivalent read
   scope) for contracts you need to read, not for units you need to change.
+- A workspace root may contain generated routing documents only: `AI.md` plus
+  the selected native adapters (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`). Multi-repo
+  `hek init` writes them in the same run as the selected unit repositories, and
+  `hek workspace route --write` can regenerate them on demand; files without the
+  managed marker are never overwritten unless `--force` is passed. Routing
+  documents never replace per-unit control planes: `.hek/`, `openspec/`, and
+  `specs/` stay inside each unit.
 - `exec` refuses to launch when the projection is blocked: a nested, mixed or
   version-mismatched workspace is not a place to start an agent session.
 - The responsibility direction equals the dependency direction: the consumer

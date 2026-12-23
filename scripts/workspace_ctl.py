@@ -20,13 +20,19 @@ from pathlib import Path
 from workspace import (
     IDENTITY_REL,
     MAX_INPUT_BYTES,
+    ROUTING_KIND,
+    ROUTING_MARKER,
+    ROUTING_SCHEMA_VERSION,
     discover,
     graph,
     load_identity,
     parse_identity,
     resolve_contract_version,
+    routing_adapters,
+    routing_projection,
     version_satisfies,
     verify,
+    workspace_routing_documents,
 )
 from workspace_guard import (
     BLOCKED,
@@ -113,6 +119,121 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print("WORKSPACE VERIFY " + ("BLOCKED" if code else "PASS"))
         _summarize_projection(projection)
     return code
+
+
+def cmd_route(args: argparse.Namespace) -> int:
+    """Write or preview workspace-root routing documents (AI.md + agent adapters)."""
+    roots = _roots(args.root)
+    resolved_roots = [root.resolve() for root in roots]
+    payload: dict[str, object] = {
+        "schema_version": ROUTING_SCHEMA_VERSION,
+        "kind": ROUTING_KIND,
+        "workspace_id": None,
+        "roots": [str(root) for root in resolved_roots],
+        "digest": None,
+        "status": "blocked",
+        "files": [],
+        "diagnostics": [],
+        "errors": [],
+    }
+    try:
+        routing_adapters(args.agent)
+    except ValueError as exc:
+        payload["errors"] = [str(exc)]
+        if args.as_json:
+            _print_json(payload)
+        else:
+            print(f"WORKSPACE ROUTE BLOCKED: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "repo", None):
+        if len(resolved_roots) != 1:
+            payload["errors"] = ["--repo requires exactly one workspace root"]
+            if args.as_json:
+                _print_json(payload)
+            else:
+                print("WORKSPACE ROUTE BLOCKED: --repo requires exactly one workspace root", file=sys.stderr)
+            return 2
+        projection = routing_projection(resolved_roots[0], list(args.repo))
+    else:
+        projection = discover(roots, args.depth)
+    payload["workspace_id"] = projection.workspace_id
+    payload["digest"] = projection.digest
+    payload["diagnostics"] = [item.as_dict() for item in projection.diagnostics]
+    if has_blocked(projection.diagnostics):
+        payload["errors"] = ["workspace projection is blocked; fix diagnostics before generating routing files"]
+        if args.as_json:
+            _print_json(payload)
+        else:
+            print("WORKSPACE ROUTE BLOCKED")
+            _print_diagnostics(projection.diagnostics)
+        return 2
+
+    planned: list[tuple[Path, Path, str, dict[str, str], str]] = []
+    errors: list[str] = []
+    for root_path in resolved_roots:
+        try:
+            documents = workspace_routing_documents(projection, root_path, agent=args.agent)
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        for document in documents:
+            target = root_path / document["file"]
+            content = document["content"]
+            if target.exists():
+                if target.is_symlink() or not target.is_file():
+                    errors.append(f"refusing to replace non-regular routing target: {target}")
+                    continue
+                try:
+                    existing = target.read_text(encoding="utf-8")
+                except (OSError, UnicodeError) as exc:
+                    errors.append(f"cannot read existing routing file {target}: {exc}")
+                    continue
+                if existing == content:
+                    status = "unchanged"
+                elif ROUTING_MARKER in existing:
+                    status = "update"
+                elif args.force:
+                    status = "overwrite"
+                else:
+                    errors.append(f"existing file is not managed by hek; use --force to overwrite: {target}")
+                    continue
+            else:
+                status = "create"
+            planned.append((root_path, target, content, document, status))
+
+    if errors:
+        payload["errors"] = errors
+        payload["files"] = [
+            {"path": str(target), "file": document["file"], "kind": document["kind"], "status": "blocked"}
+            for _, target, _, document, _ in planned
+        ]
+        if args.as_json:
+            _print_json(payload)
+        else:
+            print("WORKSPACE ROUTE BLOCKED")
+            for error in errors:
+                print(f"- {error}")
+        return 2
+
+    files: list[dict[str, str]] = []
+    for _, target, content, document, status in planned:
+        if status == "unchanged":
+            final = "unchanged"
+        elif args.write and status in {"create", "update", "overwrite"}:
+            target.write_text(content, encoding="utf-8", newline="")
+            final = {"create": "created", "update": "updated", "overwrite": "overwritten"}[status]
+        else:
+            final = {"create": "would-create", "update": "would-update", "overwrite": "would-overwrite"}[status]
+        files.append({"path": str(target), "file": document["file"], "kind": document["kind"], "status": final})
+    payload["files"] = files
+    payload["status"] = "written" if args.write else "preview"
+    if args.as_json:
+        _print_json(payload)
+    else:
+        print(f"WORKSPACE ROUTE {payload['status'].upper()} workspace={projection.workspace_id or '(none)'}")
+        for item in files:
+            print(f"  - {item['status']} {item['path']}")
+    return 0
 
 
 def cmd_context(args: argparse.Namespace) -> int:
@@ -654,6 +775,14 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     _common(verify_parser)
     verify_parser.set_defaults(handler=cmd_verify)
 
+    route_parser = subparsers.add_parser("route", help="Generate workspace-root routing documents")
+    _common(route_parser)
+    route_parser.add_argument("--agent", help="Agent native adapter to generate (claude, codex, opencode, cursor, gemini, workbuddy, trae-work)")
+    route_parser.add_argument("--repo", action="append", type=Path, default=[], help="Restrict routing docs to selected unit repositories")
+    route_parser.add_argument("--write", action="store_true", help="Write files instead of previewing")
+    route_parser.add_argument("--force", action="store_true", help="Overwrite existing files not generated by hek")
+    route_parser.set_defaults(handler=cmd_route)
+
     context_parser = subparsers.add_parser("context", help="Resolve the context for a target path")
     context_parser.add_argument("path", help="Task path")
     context_parser.add_argument("--keyword", action="append", default=[], help="Exact read_when keyword")
@@ -708,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:  # argparse already printed usage
         return int(exc.code or 2)
     if not getattr(parsed, "handler", None):
-        print("usage: hek workspace <discover|verify|context|exec|guard|compat|graph|run|pin|status>", file=sys.stderr)
+        print("usage: hek workspace <discover|verify|route|context|exec|guard|compat|graph|run|pin|status>", file=sys.stderr)
         return 2
     try:
         return parsed.handler(parsed)

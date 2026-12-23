@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "analyzed_paths": ["scripts/onboard.py", "bin/harness-engineering-kit.js", "tests/test_onboard.py", "tests/test_workspace.py", "tests/test_cli.js", "README.md", "README.zh.md"],
+  "signals": ["context-route", "responsibility"],
+  "ai_json": {"required": false, "paths": [], "reason": "现有 scripts 与 bin 路由已覆盖目标模块，无需新增模块入口。"},
+  "ai_md": {"required": false, "paths": [], "reason": "行为变更属于现有脚本职责内的边界修复，不新增模块职责。"}
+}
