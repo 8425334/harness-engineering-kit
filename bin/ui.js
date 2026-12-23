@@ -3,11 +3,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawnSync } = require('node:child_process');
-const { readLocalVersion } = require('./local-init');
 
 const operations = [
   'environment', 'projects', 'agents', 'doctor', 'check', 'workspace', 'workspace-status',
-  'changes', 'change', 'receipts', 'handoff', 'local-plan', 'local-apply', 'init-plan', 'init-apply',
+  'changes', 'change', 'receipts', 'handoff', 'init-plan', 'init-apply',
   'repair-plan', 'repair-apply', 'uninstall-plan', 'uninstall-apply',
 ];
 const pythonEnvironment = { PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', OPENSPEC_TELEMETRY: '0' };
@@ -86,13 +85,12 @@ function commandFor(operation, options, projectRoot) {
 
   const [kind, step] = operation.split('-');
   const confirmation = step === 'apply' ? ['--yes', '--plan-id', options.planId] : ['--plan'];
-  if (kind === 'local') return ['init', ...target, ...agent, ...confirmation];
   if (kind === 'init') {
     const identity = [
       ['--unit-id', options.unitId], ['--workspace-id', options.workspaceId],
       ['--unit-kind', options.unitKind], ['--repo-url', options.repoUrl],
     ].flatMap(([flag, value]) => value ? [flag, value] : []);
-    return ['init', '--project', ...target, ...agent, ...tier, ...identity, ...confirmation];
+    return ['init', '--project', ...target, ...agent, ...tier, ...identity, ...confirmation, ...(options.gitAdd ? ['--git-add'] : [])];
   }
   if (kind === 'repair') return ['repair', ...target, ...agent, ...tier, ...confirmation];
   return ['uninstall', ...target, ...agent, ...tier, ...confirmation, ...(options.keepProjectFacts ? ['--keep-project-facts'] : [])];
@@ -114,7 +112,7 @@ async function run(options, { packageRoot, version, findPython }) {
     }
     if (operation === 'environment') return reply(operation, 'ok', environment(packageRoot, version, findPython), [], 0);
     const projectRoot = options.projectRoot ? fs.realpathSync.native(options.projectRoot) : null;
-    const needsExplicitProject = /^(local|init|repair|uninstall)-|^(changes?|check|doctor|handoff|receipts)$/.test(operation);
+    const needsExplicitProject = /^(init|repair|uninstall)-|^(changes?|check|doctor|handoff|receipts)$/.test(operation);
     if (needsExplicitProject && !projectRoot) throw new Error('Pass the selected repository with --project-root.');
     if (needsExplicitProject && !fs.existsSync(path.join(projectRoot, '.git'))) {
       throw new Error('Select a Git repository root.');
@@ -123,8 +121,7 @@ async function run(options, { packageRoot, version, findPython }) {
       return reply(operation, 'confirmation-required', null, ['Pass --plan-id from the current preview.'], 2);
     }
     const query = ['projects', 'changes', 'change', 'receipts'].includes(operation);
-    const localWrite = operation === 'local-apply';
-    const runtime = query || localWrite ? findPython() : { command: process.execPath, args: [] };
+    const runtime = query ? findPython() : { command: process.execPath, args: [] };
     let args;
     if (query) {
       args = [...runtime.args, path.join(packageRoot, 'scripts', 'ui_query.py'), operation, '--root', projectRoot || process.cwd()];
@@ -133,10 +130,6 @@ async function run(options, { packageRoot, version, findPython }) {
       }
       if (options.change) args.push('--change', options.change);
       if (options.phase) args.push('--phase', options.phase);
-    } else if (localWrite) {
-      args = [...runtime.args, path.join(packageRoot, 'scripts', 'project_operation.py'), '--node', process.execPath,
-        '--project-root', projectRoot, '--plan-id', options.planId];
-      if (options.agent) args.push('--agent', options.agent);
     } else {
       args = [path.join(packageRoot, 'bin', 'harness-engineering-kit.js'), ...commandFor(operation, options, projectRoot), '--json'];
     }
@@ -148,9 +141,6 @@ async function run(options, { packageRoot, version, findPython }) {
     } catch {
       const status = error?.killed ? 'timeout' : exitCode === 130 ? 'cancelled' : 'error';
       return reply(operation, status, null, [stderr.trim() || error?.message || 'Missing machine-readable result.'], exitCode || 2);
-    }
-    if (operation === 'projects' && Array.isArray(data.projects)) {
-      for (const project of data.projects) project.local_version = readLocalVersion(project.path);
     }
     const errors = data.errors || data.check?.failures || data.gate?.errors || [];
     const plan = operation.endsWith('-plan');

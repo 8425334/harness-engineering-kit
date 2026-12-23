@@ -82,10 +82,9 @@ npx --yes --package github:8425334/harness-engineering-kit hek init
 npx --yes --package /path/to/harness-engineering-kit hek init
 ```
 
-运行 `hek init` 后，用方向键选择接入方式，再选择 Agent。
+运行 `hek init` 后，用方向键选择 Agent 和安装范围。
 
-- **本地模式（默认）**把个人 `AGENTS.md` 保存在系统用户数据目录，按 Git 工作目录区分。确认后打开 Agent 并传入个人指令路径，仓库原有的指令照常生效，再次接入会保留个人文件。这个模式只在仓库外设置个人指令，复用随 Kit 提供的方法论资源。
-- **项目模式**在仓库中安装或升级 HEK 控制面。选择这个模式后，再选完整接入或轻量接入。已有 `AGENTS.md` 会保留，现有 Kit 资源按项目安装规则更新。
+`hek init` 在仓库中安装或升级 HEK 控制面，可选择完整接入或轻量接入。已有的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md` 会保留，现有 Kit 资源按项目安装规则更新。交互模式下还会勾选是否把 HEK 新建的根入口文件加入 Git 暂存区（执行 `git add`，不提交）；非交互模式使用 `--git-add`。HEK 不会自动提交或推送。
 
 `npx hek init` 仅适用于已发布 npm 包或项目已安装该依赖，本项目不依赖这种方式。
 
@@ -101,7 +100,7 @@ hek init
 
 在多个 Git 仓库的共同上级目录运行 `hek init`，会列出直接子仓库及已安装版本，并默认全选。用方向键移动、空格切换勾选、A 全选或清空，按 Enter 后继续。选择 Codex 等 CLI Agent 时，每个仓库会依次打开自己的会话。
 
-自动化可以用 `hek init --all --yes` 为全部直接子仓库保存本地配置。需要写入仓库时，用 `hek init --project --all --yes`。搭配 `--json` 可获取每个仓库的计划或回执以及退出码。
+自动化可以用 `hek init --all --yes` 为全部直接子仓库安装 HEK 控制面。搭配 `--json` 可获取每个仓库的计划或回执以及退出码。
 
 支持 `Claude Code`、`Codex`、`OpenCode`、`Cursor` 和 `Gemini CLI`；`WorkBuddy`、`Trae Work` 通过手动 handoff 接入，因为它们没有稳定的公开 CLI 契约。也可以显式指定 Agent 或用于 CI：
 

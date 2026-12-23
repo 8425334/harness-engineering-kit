@@ -157,6 +157,7 @@ test('supports --option=value arguments', () => {
   assert.equal(parsed.options.agent, 'claude');
   assert.equal(parsed.options.tier, '1');
   assert.equal(parsed.options.prompt, 'hello world');
+  assert.equal(cliModule.parseArgs(['init', '--git-add']).options.gitAdd, true);
   assert.throws(() => cliModule.parseArgs(['init', '--json=true']));
   assert.throws(() => cliModule.parseArgs(['init', '--tier=3']));
 });
@@ -442,70 +443,71 @@ test('interactive init preselects Git repositories and shows installed versions'
   fs.mkdirSync(path.join(workspace, 'notes'));
 
   const result = runInteractiveInit(['init', '--plan', '--direct', '--tier', '1'], [
-    ['选择接入方式', '\x1b[B\r'],
     ['选择要初始化的 Git 仓库', ' \r'],
+    ['是否将新建的根入口文件上报至 Git', '\r'],
   ], { cwd: workspace });
   assert.equal(result.status, 0, result.error || result.stderr);
   assert.match(result.stdout, /\[x\] existing repo +已安装 HEK 0\.6\.0/);
   assert.match(result.stdout, /\[x\] 新仓库 +未安装/);
   assert.match(result.stdout, /\[ \] existing repo/);
   assert.match(result.stdout, /已选择 1 个仓库：新仓库/);
+  assert.match(result.stdout, /✓ 不执行 Git 操作/);
   assert.doesNotMatch(result.stdout, /\[[ x]\] notes/);
   assert.equal(fs.existsSync(path.join(fresh, HEK.version)), false);
 });
 
-test('interactive init defaults to local mode and hands off without changing repository files', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-local-'));
+test('interactive init asks to stage new root entry files and defaults to no Git writes', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hek-init-git-add-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const workspace = path.join(directory, 'workspace');
-  const repo = path.join(workspace, 'team project');
-  const other = path.join(workspace, 'another project');
-  const localData = path.join(directory, 'local data');
-  const env = { LOCALAPPDATA: localData, XDG_DATA_HOME: localData };
-  for (const project of [repo, other]) fs.mkdirSync(path.join(project, '.git'), { recursive: true });
-  const sharedEntry = path.join(repo, 'AGENTS.md');
-  const sharedVersion = path.join(repo, HEK.version);
-  fs.mkdirSync(path.dirname(sharedVersion), { recursive: true });
-  fs.writeFileSync(sharedEntry, 'Shared rules\r\n');
-  fs.writeFileSync(sharedVersion, '0.6.0\n');
-  const result = runInteractiveInit(['init', '--agent', 'workbuddy'], [
-    ['选择接入方式', '\r'],
-    ['选择要初始化的 Git 仓库', '\r'],
-    ['按 y 保存以上本地配置', 'y\r'],
-  ], { cwd: workspace, env });
+  spawnSync('git', ['init', '-q'], { cwd: directory });
+  const result = runInteractiveInit(
+    ['init', '--plan', '--project-root', directory, '--tier', '1', '--agent', 'claude'],
+    [['是否将新建的根入口文件上报至 Git', '\r']],
+    { cwd: directory },
+  );
   assert.equal(result.status, 0, result.error || result.stderr);
-  assert.match(result.stdout, /✓ 接入方式: 本地模式/);
-  assert.match(result.stdout, /已选择 2 个仓库/);
-  assert.match(result.stdout, /读取此仓库的本机个人指令文件/);
-  assert.doesNotMatch(result.stdout, /选择安装范围/);
-  assert.equal(fs.readFileSync(sharedEntry, 'utf8'), 'Shared rules\r\n');
-  assert.equal(fs.readFileSync(sharedVersion, 'utf8'), '0.6.0\n');
-  assert.deepEqual(fs.readdirSync(repo).sort(), ['.git', '.hek', 'AGENTS.md']);
-  assert.deepEqual(fs.readdirSync(path.dirname(sharedVersion)), ['VERSION']);
-  assert.deepEqual(fs.readdirSync(other), ['.git']);
+  assert.match(result.stdout, /是否将新建的根入口文件上报至 Git/);
+  assert.match(result.stdout, /\[ \] 将 HEK 新建的根入口文件/);
+  assert.match(result.stdout, /✓ 不执行 Git 操作/);
+});
 
-  const plan = run(['init', '--all', '--plan', '--json'], { cwd: workspace, env });
-  assert.equal(plan.status, 0, plan.stderr);
-  const [otherPlan, repoPlan] = JSON.parse(plan.stdout).projects.map((project) => project.plan);
-  const { entry, installed_version: version } = repoPlan;
-  assert.equal(version, fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim());
-  assert.ok(path.isAbsolute(entry));
-  assert.match(entry, /local data/);
-  assert.notEqual(otherPlan.entry, entry);
-  fs.writeFileSync(entry, 'Personal rules\n');
-  const reapplied = run(['init', '--project-root', repo, '--json', '--yes'], { cwd: workspace, env });
-  assert.equal(reapplied.status, 0, reapplied.stderr);
-  assert.equal(JSON.parse(reapplied.stdout).entry_action, 'preserved');
-  assert.equal(fs.readFileSync(entry, 'utf8'), 'Personal rules\n');
-
-  const unsafeData = path.join(repo, 'user-data');
-  const refused = run(['init', '--project-root', repo, '--json', '--yes'], {
-    cwd: workspace,
-    env: { LOCALAPPDATA: unsafeData, XDG_DATA_HOME: unsafeData },
+test('init --git-add stages only newly created root entry files and never commits', (t) => {
+  const staged = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hek-git-add-')), 'repo');
+  const untouched = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hek-git-no-add-')), 'repo');
+  t.after(() => {
+    fs.rmSync(path.dirname(staged), { recursive: true, force: true });
+    fs.rmSync(path.dirname(untouched), { recursive: true, force: true });
   });
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /位于仓库目录之外/);
-  assert.equal(fs.existsSync(unsafeData), false);
+  for (const directory of [staged, untouched]) {
+    fs.mkdirSync(directory);
+    spawnSync('git', ['init', '-q'], { cwd: directory });
+  }
+  fs.writeFileSync(path.join(staged, 'AGENTS.md'), '# Existing project rules\n');
+
+  const applied = run([
+    'init', '--project', '--project-root', staged, '--source-root', root,
+    '--tier', '1', '--direct', '--json', '--yes', '--no-check', '--git-add',
+  ], { cwd: staged });
+  assert.equal(applied.status, 0, applied.stderr || applied.stdout);
+  const receipt = JSON.parse(applied.stdout);
+  assert.equal(receipt.git_add, true);
+  assert.deepEqual(receipt.git_staged, ['CLAUDE.md', 'GEMINI.md']);
+  const cached = spawnSync('git', ['-C', staged, 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.deepEqual(cached.stdout.trim().split(/\r?\n/).sort(), ['CLAUDE.md', 'GEMINI.md']);
+  assert.equal(fs.readFileSync(path.join(staged, 'AGENTS.md'), 'utf8'), '# Existing project rules\n');
+  const status = spawnSync('git', ['-C', staged, 'status', '--porcelain'], { encoding: 'utf8' });
+  assert.match(status.stdout, /\?\? AGENTS\.md/);
+  assert.notEqual(spawnSync('git', ['-C', staged, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).status, 0);
+
+  const plain = run([
+    'init', '--project', '--project-root', untouched, '--source-root', root,
+    '--tier', '1', '--direct', '--json', '--yes', '--no-check',
+  ], { cwd: untouched });
+  assert.equal(plain.status, 0, plain.stderr || plain.stdout);
+  assert.equal(JSON.parse(plain.stdout).git_add, false);
+  const plainCached = spawnSync('git', ['-C', untouched, 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+  assert.equal(plainCached.stdout.trim(), '');
 });
 
 test('init --all refreshes selected Kit resources and continues after a blocked repository', (t) => {

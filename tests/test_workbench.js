@@ -60,18 +60,21 @@ test('workbench limits repositories to its launch and registered projects and co
   }
   assert.equal((await call({ operation: 'projects' }, { Origin: 'https://example.invalid' })).status, 403);
   assert.equal((await call({ operation: 'projects' }, { 'X-HEK-Session': 'expired' })).status, 403);
-  assert.equal((await call({ operation: 'local-plan', project: external })).status, 400);
+  assert.equal((await call({ operation: 'init-plan', project: external })).status, 400);
   const projects = await (await call({ operation: 'projects' })).json();
   assert.deepEqual(projects.data.projects.map((item) => item.path), [fs.realpathSync.native(repo)]);
 
-  const project = { project: repo, agent: 'workbuddy' };
-  const missing = await (await call({ ...project, operation: 'local-apply' })).json();
+  const project = { project: repo, agent: 'claude', tier: '1', gitAdd: true };
+  const missing = await (await call({ ...project, operation: 'init-apply' })).json();
   assert.equal(missing.status, 'confirmation-required');
-  const first = await (await call({ ...project, operation: 'local-plan' })).json();
-  assert.equal(first.data.can_apply, true);
-  const applied = await (await call({ ...project, operation: 'local-apply', planId: first.data.plan_id })).json();
-  assert.equal(applied.status, 'ok');
-  const stale = await (await call({ ...project, operation: 'local-apply', planId: first.data.plan_id })).json();
+  const first = await (await call({ ...project, operation: 'init-plan' })).json();
+  assert.equal(first.data.can_apply, true, JSON.stringify(first));
+  const applied = await (await call({ ...project, operation: 'init-apply', planId: first.data.plan_id })).json();
+  assert.ok(['ok', 'partially-applied'].includes(applied.status), JSON.stringify(applied));
+  assert.ok(fs.existsSync(path.join(repo, '.hek', 'state', 'onboarding.json')));
+  const staged = spawnSync('git', ['-C', repo, 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+  assert.deepEqual(staged.stdout.trim().split(/\r?\n/), ['CLAUDE.md']);
+  const stale = await (await call({ ...project, operation: 'init-apply', planId: first.data.plan_id })).json();
   assert.equal(stale.status, 'plan-changed');
 
   const receiptDir = path.join(repo, '.hek', 'state');

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -23,6 +24,7 @@ from methodology_common import meaningful, write_json  # noqa: E402
 from check_change_workspace import check_workspace  # noqa: E402
 from layout import policy_rel, relative as layout_relative  # noqa: E402
 from openspec_common import orchestration_contract  # noqa: E402
+import openspec_common  # noqa: E402
 
 
 # Layout-derived paths; the concrete values are pinned in test_layout.py.
@@ -566,6 +568,24 @@ class ChangeWorkspaceGuardTests(unittest.TestCase):
             (root / "openspec/changes").joinpath("orphan").rmdir()
             completed = run_script("check_change_workspace.py", "--root", str(root))
             self.assertEqual(completed.returncode, 0, completed.stderr)
+
+
+class OpenSpecExecutableTests(unittest.TestCase):
+    def test_windows_prefers_pathext_launcher_over_extensionless_shim(self) -> None:
+        """Python 3.12+ can resolve the extensionless npm shim; it must not win."""
+        candidates = {
+            "openspec": "C:/tools/openspec",
+            "openspec.cmd": "C:/tools/openspec.cmd",
+        }
+        with mock.patch.object(openspec_common.os, "name", "nt"), \
+                mock.patch.dict(openspec_common.os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}, clear=False), \
+                mock.patch.object(openspec_common.shutil, "which", side_effect=lambda name: candidates.get(name)):
+            self.assertEqual(openspec_common.openspec_executable(), "C:/tools/openspec.cmd")
+
+    def test_posix_resolves_the_bare_command(self) -> None:
+        with mock.patch.object(openspec_common.os, "name", "posix"), \
+                mock.patch.object(openspec_common.shutil, "which", return_value="/usr/local/bin/openspec"):
+            self.assertEqual(openspec_common.openspec_executable(), "/usr/local/bin/openspec")
 
 
 if __name__ == "__main__":

@@ -75,31 +75,3 @@ def operation_lock(root: Path):
             except BlockingIOError as exc:
                 raise OSError('another HEK write is running for this repository') from exc
         yield
-
-
-def apply_local() -> int:
-    """Hold the same project lock around the Node-only local installer."""
-    import argparse
-    import subprocess
-
-    parser = argparse.ArgumentParser(description=apply_local.__doc__)
-    parser.add_argument('--node', type=Path, required=True)
-    parser.add_argument('--project-root', type=Path, required=True)
-    parser.add_argument('--plan-id', required=True)
-    parser.add_argument('--agent')
-    args = parser.parse_args()
-    cli = Path(__file__).resolve().parents[1] / 'bin/harness-engineering-kit.js'
-    command = [str(args.node), str(cli), 'init', '--project-root', str(args.project_root),
-               '--yes', '--plan-id', args.plan_id, '--json']
-    if args.agent:
-        command.extend(['--agent', args.agent])
-    try:
-        with operation_lock(args.project_root):
-            return subprocess.run(command, check=False).returncode
-    except OSError as exc:
-        print(json.dumps({'error_code': 'operation.error', 'errors': [str(exc)]}, ensure_ascii=False))
-        return 2
-
-
-if __name__ == '__main__':
-    raise SystemExit(apply_local())

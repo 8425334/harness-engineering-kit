@@ -59,15 +59,16 @@ test('browser workbench previews, confirms, stops the batch and resumes with cur
   await page.getByText(/应用 .*Kit/).waitFor();
   await page.getByRole('button', { name: '仓库', exact: true }).click();
   await page.getByRole('checkbox', { name: '选择所有仓库' }).check();
-  await page.getByLabel('操作', { exact: true }).selectOption('local');
+  await page.getByLabel('操作', { exact: true }).selectOption('init');
+  await page.locator('#git-add').check();
   await page.getByRole('button', { name: '生成预览' }).click();
   await page.getByText('预览就绪').last().waitFor();
 
-  const firstWrite = page.waitForRequest((request) => request.postDataJSON()?.operation === 'local-apply');
+  const firstWrite = page.waitForRequest((request) => request.postDataJSON()?.operation === 'init-apply');
   let release;
   const hold = new Promise((resolve) => { release = resolve; });
   await page.route('**/api/operation', async (route) => {
-    if (route.request().postDataJSON()?.operation === 'local-apply') await hold;
+    if (route.request().postDataJSON()?.operation === 'init-apply') await hold;
     await route.continue();
   });
   await page.getByRole('button', { name: '应用已确认的预览' }).click();
@@ -77,10 +78,12 @@ test('browser workbench previews, confirms, stops the batch and resumes with cur
   await page.getByText('已停止后续任务，完成 1/2').waitFor();
   assert.match(await page.locator('#project-list tr').nth(0).innerText(), /1\.0\.0/);
   assert.doesNotMatch(await page.locator('#project-list tr').nth(1).innerText(), /1\.0\.0/);
+  const staged = spawnSync('git', ['-C', path.join(workspace, 'alpha'), 'diff', '--cached', '--name-only'], { encoding: 'utf8' });
+  assert.match(staged.stdout, /CLAUDE\.md/);
 
   await page.reload();
   await page.getByRole('checkbox', { name: '选择 beta' }).check();
-  await page.getByLabel('操作', { exact: true }).selectOption('local');
+  await page.getByLabel('操作', { exact: true }).selectOption('init');
   await page.getByRole('button', { name: '生成预览' }).click();
   await page.getByRole('button', { name: '应用已确认的预览' }).click();
   await page.getByText('已处理 1 个仓库，请查看逐仓结果').waitFor();
@@ -98,11 +101,16 @@ test('browser workbench previews, confirms, stops the batch and resumes with cur
   await page.getByText('证据与治理材料').click();
   await page.getByText(`存在 · openspec/changes/${example}/evidence/verification.md`).waitFor();
 
+  const gamma = path.join(workspace, 'gamma');
+  fs.mkdirSync(gamma, { recursive: true });
+  spawnSync('git', ['init', '-q', gamma], { encoding: 'utf8' });
   await page.getByRole('button', { name: '仓库', exact: true }).click();
-  await page.getByRole('row').filter({ has: page.getByRole('checkbox', { name: '选择 beta' }) })
+  await page.getByRole('button', { name: '刷新数据' }).click();
+  await page.getByRole('checkbox', { name: '选择 gamma' }).waitFor();
+  await page.getByRole('row').filter({ has: page.getByRole('checkbox', { name: '选择 gamma' }) })
     .getByRole('button', { name: '一键接入', exact: true }).click();
   await page.locator('#quick-result').waitFor();
-  assert.ok(fs.existsSync(path.join(workspace, 'beta', '.hek', 'state', 'onboarding.json')));
+  assert.ok(fs.existsSync(path.join(gamma, '.hek', 'state', 'onboarding.json')));
   await page.getByLabel('Git 仓库根目录的绝对路径').fill(external);
   await page.getByRole('button', { name: '添加并一键接入', exact: true }).click();
   await page.getByRole('checkbox', { name: '选择 外部 项目' }).waitFor();

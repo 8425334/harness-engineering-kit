@@ -5,7 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const { spawnSync } = require('node:child_process');
-const { applyLocalInit, localAgentPrompt, planLocalInit, readLocalVersion } = require('./local-init');
 
 const packageRoot = path.resolve(__dirname, '..');
 const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
@@ -47,11 +46,6 @@ const TIER_CHOICES = [
   { value: '1', label: '轻量接入（Tier 1）', hint: '仅核心控制面' },
 ];
 
-const INIT_MODE_CHOICES = [
-  { value: 'local', label: '本地模式（默认）', hint: '个人配置保存在仓库外' },
-  { value: 'project', label: '项目模式', hint: '在仓库内安装或更新 HEK 控制面' },
-];
-
 const KEY_HINT = '（↑/↓ 移动，Enter 确认，Ctrl+C 取消）';
 const VALUE_OPTIONS = new Set([
   '--agent', '--prompt', '--project-root', '--source-root', '--tier',
@@ -90,7 +84,7 @@ Workspace federation:
 
 Options:
   --project-root <path>  Target project (default: current Git root/current directory)
-  --project             With init, choose project mode instead of the default local mode
+  --project             Accepted for compatibility; init always uses project mode
   --all                 With init, select all Git repositories directly under the workspace directory
   --source-root <path>   Kit source (default: installed package)
   --tier <1|2>           Install scope: 1 = lightweight, 2 = full (default: 2)
@@ -113,6 +107,8 @@ Options:
   --list-agents          List supported agents and installation status
   --keep-project-facts   With uninstall, keep root adapters, the context index,
                          policy, profile, and OpenSpec config
+  --git-add              With init, stage newly created root entry files
+                         (CLAUDE.md/AGENTS.md/GEMINI.md) using git add; never commits
   --json                 Machine-readable output: never opens an agent and never prompts;
                          without --yes init prints the plan and exits 2; with --yes it
                          applies, checks, and prints a JSON receipt per target
@@ -120,10 +116,9 @@ Options:
   -v, --version          Show the version
 
 The init command never deletes legacy files or overwrites existing project facts.
-Interactive init offers a repository checklist in multi-repository workspaces
-and asks which mode to use. Local mode saves personal instructions outside the
-checkout and passes them to the selected Agent. Project mode installs the
-repository control plane and offers a choice of installation tier.
+Interactive init offers a repository checklist in multi-repository workspaces,
+offers a choice of installation tier, and asks whether newly created root entry
+files should be staged with git add. Project mode installs the repository control plane.
 Set HARNESS_PYTHON to select a Python executable explicitly.
 
 The uninstall command is a read-only plan until confirmed: it removes only the
@@ -197,6 +192,7 @@ function parseArgs(argv, result = { command: null, options: {} }) {
     else if (token === '--direct') result.options.direct = true;
     else if (token === '--list-agents') result.options.listAgents = true;
     else if (token === '--keep-project-facts') result.options.keepProjectFacts = true;
+    else if (token === '--git-add') result.options.gitAdd = true;
     else if (token === '--refresh') result.options.refresh = true;
     else if (token === '--all') result.options.all = true;
     else if (token === '--stdin') result.options.stdin = true;
@@ -264,8 +260,9 @@ function selectWithArrows(title, items, defaultIndex = 0, options = {}) {
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
   const multiple = options.multiple;
+  const initiallyChecked = multiple ? (options.initialChecked ?? items) : [];
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== 'function') {
-    return Promise.resolve(multiple ? items : items[defaultIndex]);
+    return Promise.resolve(multiple ? items.filter((item) => initiallyChecked.includes(item)) : items[defaultIndex]);
   }
   const colored = !process.env.NO_COLOR;
   const accent = (text) => (colored ? `\x1b[36m${text}\x1b[0m` : text);
@@ -275,7 +272,7 @@ function selectWithArrows(title, items, defaultIndex = 0, options = {}) {
     let index = Math.min(Math.max(defaultIndex, 0), items.length - 1);
     let first = 0;
     const rows = Math.min(items.length, Math.max(1, (output.rows || 24) - 2));
-    const checked = multiple ? new Set(items) : null;
+    const checked = multiple ? new Set(initiallyChecked) : null;
     const paint = () => {
       items.slice(first, first + rows).forEach((item, i) => {
         const selected = first + i === index;
@@ -345,6 +342,22 @@ async function selectTier() {
   return choice.value;
 }
 
+async function selectGitAdd() {
+  const items = [{
+    value: true,
+    label: '将 HEK 新建的根入口文件（含 CLAUDE.md）加入 Git 暂存区（执行 git add，不提交）',
+  }];
+  const selected = await selectWithArrows(
+    '是否将新建的根入口文件上报至 Git？',
+    items,
+    0,
+    { multiple: true, initialChecked: [] },
+  );
+  const choice = selected.length > 0;
+  console.log(choice ? '✓ 将执行 git add（不提交）' : '✓ 不执行 Git 操作');
+  return choice;
+}
+
 async function selectAgent(options) {
   const requested = options.agent || process.env.HEK_AGENT;
   if (requested) {
@@ -362,10 +375,9 @@ async function selectAgent(options) {
     return null;
   }
   const items = agentMenuItems(agents);
-  if (options.local) items[items.length - 1] = { value: null, label: '只保存本地配置' };
   const choice = await selectWithArrows('选择要打开的 AI Agent', items);
   if (!choice.value) {
-    console.log(options.local ? '✓ 只保存本地配置。' : '✓ 已跳过 Agent，使用确定性安装。');
+    console.log('✓ 已跳过 Agent，使用确定性安装。');
     return null;
   }
   console.log(`✓ 已选择 Agent: ${choice.value.label}`);
@@ -388,16 +400,16 @@ function agentArguments(agent, projectRoot, prompt) {
   return [prompt];
 }
 
-function openAgent(agent, projectRoot, prompt, local = false) {
+function openAgent(agent, projectRoot, prompt) {
   if (!agent) return 0;
   let text = prompt || DEFAULT_AGENT_PROMPT;
-  if (agent.kind === 'manual' || (local && agent.kind === 'desktop')) {
+  if (agent.kind === 'manual') {
     console.log(`\n${agent.label} 手动交接`);
-    if (agent.kind === 'manual') console.log(`${agent.label} 不提供可调用 CLI。`);
+    console.log(`${agent.label} 不提供可调用 CLI。`);
     console.log(`请在 ${agent.label} 中打开项目：${projectRoot}`);
     console.log('复制下面的提示词发送给 Agent：');
     console.log(text);
-    if (!local) console.log('Agent 必须先执行只读 plan，得到确认后再 apply 和 check。\n');
+    console.log('Agent 必须先执行只读 plan，得到确认后再 apply 和 check。\n');
     return 0;
   }
   if (process.platform === 'win32') {
@@ -525,6 +537,7 @@ function baseArgs(options) {
   if (options.readOnly) args.push('--read-only');
   if (options.uninstall) args.push('--uninstall');
   if (options.keepProjectFacts) args.push('--keep-project-facts');
+  if (options.gitAdd) args.push('--git-add');
   if (options.json) args.push('--json');
   return args;
 }
@@ -671,6 +684,7 @@ function summarizePlan(output) {
     console.log(`迁移清单错误: ${plan.migration_manifest_errors.join('；')}`);
   }
   console.log(`计划: ${actions || '无动作'}`);
+  if (plan.git_add) console.log('Git: 新建的根入口文件将执行 git add（不提交）');
   if (plan.identity_relation === 'drift') {
     const drift = plan.content_drift || {};
     const differing = [...(drift.missing || []), ...(drift.modified || [])];
@@ -725,7 +739,7 @@ async function selectInitProjects(options, interactive) {
     if (options.all) throw new Error('init --all 与 --project-root 不能同时使用。');
     return { projectRoot: path.resolve(options.projectRoot), projects: null };
   }
-  if (!options.all && options.project && (!interactive || options.json)) return { projects: null };
+  if (!options.all && (!interactive || options.json)) return { projects: null };
   const listed = invoke('list-init-projects', {}, true);
   if (listed.status !== 0) throw new Error(listed.stderr.trim() || '无法读取工作区仓库。');
   const { project_root: projectRoot, projects } = JSON.parse(listed.stdout);
@@ -737,11 +751,10 @@ async function selectInitProjects(options, interactive) {
   if (!interactive || options.json) throw new Error('检测到多个 Git 仓库，请在终端中选择，或为批量任务指定 --all。');
   const items = projects.map((project) => {
     const installed = project.installed ? `已安装 HEK ${project.version || '（版本未知）'}` : '未安装';
-    const localVersion = options.project ? null : readLocalVersion(project.path);
     return {
       value: project,
       label: path.basename(project.path),
-      hint: localVersion ? `本地 HEK ${localVersion} · 项目${installed}` : installed,
+      hint: installed,
     };
   });
   const selected = await selectWithArrows('选择要初始化的 Git 仓库（默认全选）', items, 0, { multiple: true });
@@ -788,100 +801,14 @@ function reportInitBatch(runs, { json }) {
   return runs.find((run) => run.status !== 0)?.status || 0;
 }
 
-async function runLocalInit(options, interactive, projects, projectRoot) {
-  if (options.unitId || options.tier || options.workspaceId || options.unitKind || options.repoUrl) {
-    throw new Error('安装范围和联邦身份适用于项目模式。');
-  }
-  const chooseAgent = !options.direct && !options.json && !options.plan && !options.noOpen && (interactive || options.open);
-  const agent = chooseAgent ? await selectAgent({ ...options, local: true })
-    : (options.direct ? null : findAgent(options.agent || process.env.HEK_AGENT));
-  const sourceRoot = path.resolve(options.sourceRoot || packageRoot);
-  const targets = projects ? projects.map((project) => project.path) : [projectRoot];
-  const runs = targets.map((target) => {
-    try {
-      return { projectRoot: target, status: 0, plan: planLocalInit(target, sourceRoot, agent) };
-    } catch (error) {
-      return { projectRoot: target, status: 2, error: error.message };
-    }
-  });
-  const printResult = () => {
-    if (projects) return reportInitBatch(runs, options);
-    const [run] = runs;
-    if (options.json) {
-      const payload = run.receipt || run.plan || {};
-      console.log(JSON.stringify(run.error ? { ...payload, error_code: run.errorCode, errors: [run.error] } : payload, null, 2));
-    }
-    return run.status;
-  };
-  const ready = runs.filter((run) => !run.error);
-  for (const run of runs) {
-    if (run.error) console.error(`${run.projectRoot}：${run.error}`);
-    else if (!options.json) console.log(`${run.projectRoot}\n  本地入口：${run.plan.entry}`);
-  }
-  if (options.plan || !ready.length) return printResult();
-
-  const confirmed = options.yes || options.apply
-    || (interactive && !options.json && await askForConfirmation('按 y 保存以上本地配置，其他键取消: '));
-  if (!confirmed) {
-    if (interactive && !options.json) {
-      console.log('已取消初始化。');
-      return 0;
-    }
-    ready.forEach((run) => { run.status = 2; });
-    if (options.json) printResult();
-    console.error('未保存本地配置。非交互初始化需要 --yes。');
-    return 2;
-  }
-
-  for (const run of ready) {
-    try {
-      if (options.planId && options.planId !== run.plan.plan_id) {
-        run.errorCode = 'plan.changed';
-        throw new Error('本地接入计划已变更，请重新预览。');
-      }
-      run.receipt = applyLocalInit(run.plan);
-      run.outcome = '本地配置已保存';
-      if (!options.json && !projects) console.log(run.outcome);
-    } catch (error) {
-      run.status = 2;
-      run.error = error.message;
-      run.errorCode ||= error.code;
-      run.outcome = '保存失败';
-      console.error(`${run.projectRoot}：${run.error}`);
-    }
-  }
-  if (chooseAgent && agent) {
-    for (const run of ready.filter((entry) => entry.receipt)) {
-      run.status = openAgent(agent, run.projectRoot, localAgentPrompt(run.receipt, options.prompt), true);
-      if (run.status !== 0) run.outcome = `本地配置已保存，Agent 退出码 ${run.status}`;
-      if (run.status === 130) break;
-    }
-  }
-  return printResult();
-}
-
 async function runInit(options) {
   if (options.all && options.planId) throw new Error('逐仓确认计划时请指定一个 --project-root。');
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  if (!options.project && interactive && !options.json) {
-    const mode = await selectWithArrows('选择接入方式', INIT_MODE_CHOICES);
-    options = { ...options, project: mode.value === 'project' };
-    console.log(`✓ 接入方式: ${mode.label}`);
-  }
-
-  const requested = options.agent || process.env.HEK_AGENT;
-  if (!options.project && !options.direct && requested && !findAgent(requested)) {
-    throw new Error(`不支持的 AI Agent：${requested}`);
-  }
-  if (!options.project && !options.direct && options.open && !options.noOpen && !options.json && !interactive && !requested) {
-    throw new Error('非交互环境使用 --open 时，请指定要打开的 Agent。');
-  }
   const { projects, projectRoot } = await selectInitProjects(options, interactive);
   if (projects?.length === 0) {
     console.log('未选择仓库，已取消初始化。');
     return 0;
   }
-  if (!options.project) return runLocalInit(options, interactive, projects, projectRoot);
   if (!options.projectRoot && projectRoot) options = { ...options, projectRoot };
 
   if (options.direct && (options.agent || process.env.HEK_AGENT)) {
@@ -920,6 +847,10 @@ async function runInit(options) {
       console.error(`Agent 选择失败: ${error.message}`);
       return 2;
     }
+  }
+
+  if (interactive && !options.json && options.gitAdd === undefined) {
+    options.gitAdd = await selectGitAdd();
   }
 
   const targets = projects ? projects.map((project) => ({ ...options, projectRoot: project.path })) : [options];

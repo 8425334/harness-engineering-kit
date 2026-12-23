@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const titles = { projects: '仓库', federation: '联邦', changes: '变更治理', environment: '运行环境' };
-const writeOperations = new Set(['local', 'init', 'repair', 'uninstall']);
+const writeOperations = new Set(['init', 'repair', 'uninstall']);
 const labels = {
   ok: '完成', preview: '预览就绪', blocked: '阻断', error: '失败', 'plan-changed': '计划已变更，请重新预览',
   'partially-applied': '部分成功，请查看回执', passed: '通过', failed: '失败', pass: '通过', unknown: '待校验',
@@ -69,6 +69,7 @@ function renderForm() {
   $('tier-field').hidden = !['init', 'repair', 'uninstall', 'doctor', 'handoff'].includes(kind);
   $('workspace-field').hidden = kind !== 'init';
   $('keep-field').hidden = kind !== 'uninstall';
+  $('git-add-field').hidden = kind !== 'init';
   $('identity-fields').replaceChildren();
   if (kind === 'init') {
     for (const project of state.selected) {
@@ -106,7 +107,7 @@ function renderProjects() {
   $('select-all').indeterminate = state.selected.size > 0 && !$('select-all').checked;
   if (!state.projects.length) {
     const cell = element('td', '当前目录未发现 Git 仓库');
-    cell.colSpan = 6;
+    cell.colSpan = 5;
     rows.append(element('tr'));
     rows.firstChild.append(cell);
   }
@@ -138,8 +139,8 @@ function renderProjects() {
     if (project.external) {
       actions.append(projectButton('移出列表', () => runProjectAction('remove-project', project.path), 'secondary'));
     }
-    row.append(checkbox, repo, element('td', project.local_version || '未接入'),
-      element('td', project.project_version || '未接入'), element('td', labels[status] || status), controls);
+    row.append(checkbox, repo, element('td', project.project_version || '未接入'),
+      element('td', labels[status] || status), controls);
     rows.append(row);
   }
   const unavailable = $('unavailable-projects');
@@ -241,6 +242,7 @@ async function runBatch(apply) {
   const jobs = apply ? state.plans : [...state.selected].map((project) => ({
     project, agent: $('agent').value, tier: $('tier').value,
     ...(kind === 'init' && state.edits.get(project)?.unitId ? { ...state.edits.get(project), workspaceId: $('workspace-id').value.trim() } : {}),
+    ...(kind === 'init' ? { gitAdd: $('git-add').checked } : {}),
     keepProjectFacts: $('keep-facts').checked,
   }));
   if (!jobs.length) return;
@@ -379,7 +381,7 @@ $('select-all').addEventListener('change', () => {
   renderProjects();
 });
 $('operation-form').addEventListener('submit', (event) => { event.preventDefault(); runBatch(false).catch(reportError); });
-for (const id of ['operation', 'agent', 'tier', 'keep-facts', 'workspace-id']) {
+for (const id of ['operation', 'agent', 'tier', 'keep-facts', 'git-add', 'workspace-id']) {
   $(id).addEventListener(id === 'workspace-id' ? 'input' : 'change', () => { resetPlans(); renderForm(); });
 }
 $('apply').addEventListener('click', () => runBatch(true).catch(reportError));

@@ -39,7 +39,7 @@
       <div class="panel">
         <div class="panel-header"><div><h2>仓库清单</h2><p id="project-count"></p></div></div>
         <div class="table-scroll"><table>
-          <thead><tr><th scope="col"><input id="select-all" type="checkbox" aria-label="选择所有仓库"></th><th scope="col">仓库</th><th scope="col">本地版本</th><th scope="col">项目版本</th><th scope="col">接入校验</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col"><input id="select-all" type="checkbox" aria-label="选择所有仓库"></th><th scope="col">仓库</th><th scope="col">项目版本</th><th scope="col">接入校验</th><th scope="col">操作</th></tr></thead>
           <tbody id="project-list"></tbody>
         </table></div>
         <div id="unavailable-projects" class="panel-body" hidden></div>
@@ -49,12 +49,13 @@
         <div class="panel-header"><div><h2>接入与维护</h2><p id="selection-count">请选择仓库</p></div></div>
         <form id="operation-form">
           <div class="form-grid">
-            <label>操作 <select id="operation" aria-label="操作"><option value="doctor">漂移诊断</option><option value="check">接入校验</option><option value="local">本地接入</option><option value="init">项目接入</option><option value="repair">修复</option><option value="uninstall">卸载</option><option value="receipts">查看回执</option><option value="handoff">Agent 交接提示</option></select></label>
+            <label>操作 <select id="operation" aria-label="操作"><option value="doctor">漂移诊断</option><option value="check">接入校验</option><option value="init">项目接入</option><option value="repair">修复</option><option value="uninstall">卸载</option><option value="receipts">查看回执</option><option value="handoff">Agent 交接提示</option></select></label>
             <label>Agent <select id="agent"><option value="">自动识别</option></select></label>
             <label id="tier-field" hidden>接入级别 <select id="tier"><option value="1">轻量</option><option value="2">完整</option></select></label>
             <label id="workspace-field" hidden>共享工作区 ID <input id="workspace-id" placeholder="例如 platform"></label>
           </div>
           <label id="keep-field" class="inline" hidden><input id="keep-facts" type="checkbox" checked>保留项目事实</label>
+          <label id="git-add-field" class="inline" hidden><input id="git-add" type="checkbox">将新建的根入口文件（含 CLAUDE.md）加入 Git 暂存区（git add，不提交）</label>
           <div id="identity-fields"></div>
           <div class="actions">
             <button id="run" type="submit" class="primary" disabled>运行诊断</button>

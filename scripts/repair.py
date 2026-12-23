@@ -33,6 +33,7 @@ from typing import Callable
 try:
     from . import layout
     from .methodology_common import write_json
+    from .openspec_common import openspec_executable
     from .project_operation import operation_lock, plan_id
     from .onboard import (
         AGENT_TARGETS,
@@ -58,6 +59,7 @@ try:
 except ImportError:  # pragma: no cover - direct script execution
     import layout
     from methodology_common import write_json
+    from openspec_common import openspec_executable
     from project_operation import operation_lock, plan_id
     from onboard import (
         AGENT_TARGETS,
@@ -172,7 +174,9 @@ def probe_node() -> dict[str, object]:
 
 
 def probe_openspec() -> dict[str, object]:
-    executable = shutil.which("openspec")
+    executable = openspec_executable()
+    if executable == "openspec" and not shutil.which("openspec"):
+        executable = None
     if not executable:
         return {"command": None, "version": None, "ok": False}
     try:

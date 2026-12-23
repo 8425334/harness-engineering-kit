@@ -90,8 +90,22 @@ def openspec_executable() -> str:
 
     Windows resolves a command without an extension by appending only ``.exe``,
     so the bare name ``openspec`` never reaches the ``.cmd`` shim that npm
-    installs. ``shutil.which`` honours ``PATHEXT`` and returns the real launcher.
+    installs. Python 3.12+ can also return the extensionless POSIX shim that
+    npm writes next to ``.cmd``; CreateProcess cannot execute it and fails
+    with WinError 193. Probe the launchable PATHEXT entries explicitly before
+    falling back to the bare lookup.
     """
+    if os.name == "nt":
+        pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        seen: set[str] = set()
+        for extension in pathext.split(os.pathsep):
+            extension = extension.strip().lower()
+            if not extension or extension in seen:
+                continue
+            seen.add(extension)
+            found = shutil.which(f"openspec{extension}")
+            if found:
+                return found
     return shutil.which("openspec") or "openspec"
 
 

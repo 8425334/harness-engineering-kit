@@ -1,6 +1,6 @@
 # HEK UI 本地工作台
 
-HEK UI 首版以本地 Git 仓库为入口。工作台展示本地与项目接入、Kit 版本和内容漂移、联邦拓扑、OpenSpec 任务进度和 HEK 治理门禁。仓库内的 `.hek/` 与 `openspec/` 提供数据，工作区视图按所选根目录即时计算。
+HEK UI 首版以本地 Git 仓库为入口。工作台展示项目接入状态、Kit 版本和内容漂移、联邦拓扑、OpenSpec 任务进度和 HEK 治理门禁。仓库内的 `.hek/` 与 `openspec/` 提供数据，工作区视图按所选根目录即时计算。
 
 ```bash
 hek ui serve --project-root /path/to/repo-or-workspace
@@ -11,7 +11,7 @@ hek ui serve --project-root /path/to/repo-or-workspace
 - 仓库行点击「一键接入」即执行首次轻量项目接入。工作台在后台使用计划确认，安装与校验结果会显示在仓库列表下方。已接入的项目继续通过维护面板处理。
 - 输入启动目录之外的本地 Git 仓库根目录绝对路径，点击「添加到列表」或「添加并一键接入」。登记保存在本机用户数据中，按启动目录区分。「移出列表」仅撤销登记，项目文件及回执仍保留。
 
-在仓库页勾选目标，选择本地接入、项目接入、修复或卸载，生成并核对预览后再应用。批量操作逐仓执行。点击「停止后续任务」后，当前请求结束即停止。处理失败、关闭页面或重启后，可在维护面板运行「查看回执」，再重新预览需要重试的仓库。
+在仓库页勾选目标，选择项目接入、修复或卸载，生成并核对预览后再应用。批量操作逐仓执行。点击「停止后续任务」后，当前请求结束即停止。处理失败、关闭页面或重启后，可在维护面板运行「查看回执」，再重新预览需要重试的仓库。项目接入可勾选是否将新建的根入口文件（含 `CLAUDE.md`）加入 Git 暂存区；该选项只执行 `git add`，不会提交或推送。
 
 ## 运行条件
 
@@ -43,7 +43,7 @@ hek ui init-plan --project-root /path/to/repo --tier 1 --agent codex
 hek ui init-apply --project-root /path/to/repo --tier 1 --agent codex --plan-id <preview-plan-id>
 ```
 
-同一流程适用于 `local-plan` / `local-apply`、`repair-plan` / `repair-apply` 和 `uninstall-plan` / `uninstall-apply`。预览返回 `data.plan_id` 和 `data.can_apply`。应用使用相同仓库及选项。状态 `plan-changed` 要求重新预览。`partially-applied` 表示已产生文件操作结果，需查看逐项结果及安装、修复或卸载回执。修复回执和项目回执分别位于该仓库的 `.hek/state/`。卸载可在预览和应用时同时指定 `--keep-project-facts`。
+同一流程适用于 `repair-plan` / `repair-apply` 和 `uninstall-plan` / `uninstall-apply`。预览返回 `data.plan_id` 和 `data.can_apply`。应用使用相同仓库及选项。状态 `plan-changed` 要求重新预览。`partially-applied` 表示已产生文件操作结果，需查看逐项结果及安装、修复或卸载回执。修复回执和项目回执分别位于该仓库的 `.hek/state/`。卸载可在预览和应用时同时指定 `--keep-project-facts`。项目接入可在预览和应用时同时指定 `--git-add`，仅将通过本次接入新建的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md` 加入 Git 暂存区，不回写已存在的入口文件，也不提交或推送。
 
 工作区清单支持逐仓选择。为选定仓库预览项目接入时指定共享 `--workspace-id` 和各仓 `--unit-id`、`--unit-kind`、`--repo-url`。应用后由项目维护者确认并跟踪各仓的 `.hek/project/identity.yaml` 及契约。每个仓库的计划和回执单独处理。`hek workspace pin --version 1.0.0 --json` 会校验所有参与单元的实际版本。
 

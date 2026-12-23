@@ -2,12 +2,29 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { operations, reply } = require('../ui');
-const { userDataDirectory } = require('../local-init');
+
+function resolveExistingPrefix(directory) {
+  try {
+    return fs.realpathSync.native(directory);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const parent = path.dirname(directory);
+    if (parent === directory) throw error;
+    return path.join(resolveExistingPrefix(parent), path.basename(directory));
+  }
+}
+
+function userDataDirectory() {
+  const base = (process.platform === 'win32' ? process.env.LOCALAPPDATA : process.env.XDG_DATA_HOME)
+    || path.join(os.homedir(), '.local', 'share');
+  return resolveExistingPrefix(path.resolve(base, 'hek'));
+}
 
 const staticFiles = {
   '/': ['index.html', 'text/html'],
@@ -164,6 +181,7 @@ function operationArguments(input, root, registered) {
     args.push(`${flag}=${value}`);
   }
   if (input.keepProjectFacts === true && input.operation.startsWith('uninstall-')) args.push('--keep-project-facts');
+  if (input.gitAdd === true && input.operation.startsWith('init-')) args.push('--git-add');
   return args;
 }
 

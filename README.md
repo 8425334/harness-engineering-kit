@@ -93,10 +93,9 @@ npx --yes --package github:8425334/harness-engineering-kit hek init
 npx --yes --package /path/to/harness-engineering-kit hek init
 ```
 
-Use the arrow keys in `hek init` to choose a mode and then an agent.
+Use the arrow keys in `hek init` to choose an agent and install scope.
 
-- **Local mode (default)** saves a personal `AGENTS.md` in the current user's data directory for each Git checkout. HEK passes the path to the selected agent on launch. The repository's native instructions retain precedence, and reinitializing preserves personal edits. Personal instructions reference the methodology shipped with the Kit.
-- **Project mode** installs or updates the repository control plane. The menu offers full and lightweight tiers. The installer preserves existing `AGENTS.md` files and applies the usual version checks to Kit-managed resources.
+`hek init` installs or updates the repository control plane. The menu offers full and lightweight tiers. The installer preserves existing `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files and applies the usual version checks to Kit-managed resources. When interactive, `hek init` also asks whether newly created root entry files should be staged with `git add`; use `--git-add` for non-interactive runs. HEK never commits or pushes automatically.
 
 Plain `npx hek init` requires an npm-published package or a locally installed dependency.
 
@@ -112,7 +111,7 @@ The `npx` form is intentionally ephemeral; without a global install, use the ful
 
 Run `hek init` from a directory containing multiple Git repositories to see the direct child repositories and their installed versions. All are selected by default. Use the arrow keys to move, Space to toggle a repository, A to select or clear all, and Enter to continue. CLI agents open a separate session for each repository in order.
 
-Use `hek init --all --yes` to save local profiles for all direct child repositories in automation. Use `hek init --project --all --yes` to install the repository control plane. Add `--json` for per-repository plans or receipts and exit codes.
+Use `hek init --all --yes` to install the repository control plane for all direct child repositories in automation. Add `--json` for per-repository plans or receipts and exit codes.
 
 Claude Code, Codex, OpenCode, Cursor, and Gemini CLI are supported. WorkBuddy and Trae Work are supported through a manual handoff because they do not expose a stable CLI contract. For scripts or explicit selection:
 

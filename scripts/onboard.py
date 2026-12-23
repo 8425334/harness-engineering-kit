@@ -76,6 +76,9 @@ NATIVE_ROOT_FILES = {
     "templates/GEMINI.md.template": "GEMINI.md",
 }
 
+#: Root adapter files eligible for opt-in `git add` when HEK creates them.
+ROOT_ENTRY_TARGETS = frozenset(NATIVE_ROOT_FILES.values())
+
 AGENT_TARGETS = {
     "claude": {"root_file": "CLAUDE.md", "skill_platform": "claude"},
     "codex": {"root_file": "AGENTS.md", "skill_platform": "codex"},
@@ -2065,6 +2068,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="run deterministic checks after onboarding")
     parser.add_argument("--uninstall", action="store_true", help="plan or apply removal of an installed Harness control plane")
     parser.add_argument("--keep-project-facts", action="store_true", help="keep root adapters and project configuration when uninstalling")
+    parser.add_argument("--git-add", action="store_true", help="stage newly created root entry files (CLAUDE.md/AGENTS.md/GEMINI.md) with git add; never commits")
     parser.add_argument("--list-init-projects", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -2150,6 +2154,7 @@ def run_onboarding(args: argparse.Namespace, root: Path, source: Path) -> int:
         }
     actions = source_actions(source, root, effective_tier, status, agent, unit_id)
     plan = render_plan(root, source, effective_tier, status, actions, agent, installed_version, target_version)
+    plan["git_add"] = bool(args.git_add)
     unsupported_transition = version_relation in {"downgrade", "invalid", "unknown-target", "unversioned"}
     if unsupported_transition:
         plan["blocked"] = True
@@ -2194,6 +2199,24 @@ def run_onboarding(args: argparse.Namespace, root: Path, source: Path) -> int:
         receipt = root / ONBOARDING_RECEIPT
 
         def save_results(results: list[dict[str, str]]) -> None:
+            if args.git_add:
+                created = sorted({
+                    str(entry.get("target"))
+                    for entry in results
+                    if entry.get("result") == "created" and entry.get("target") in ROOT_ENTRY_TARGETS
+                })
+                if created:
+                    completed = subprocess.run(
+                        ["git", "-C", str(root), "add", "--", *created],
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        capture_output=True,
+                        check=False,
+                    )
+                    if completed.returncode:
+                        raise OSError(completed.stderr.strip() or completed.stdout.strip() or "git add failed")
+                plan["git_staged"] = created
             write_json(receipt, {**plan, "results": results})
             plan["results"] = results
 
